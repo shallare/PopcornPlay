@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 965 250" role="img" aria-labelledby="title desc">
+  <title id="title">PopcornPlay</title>
+  <desc id="desc">Icône popcorn à gauche et nom PopcornPlay à droite, avec un bouton lecture à la place du a.</desc>
+  <defs>
+    <linearGradient id="bucket" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#D94154" />
+      <stop offset="1" stop-color="#95152B" />
+    </linearGradient>
+    <linearGradient id="kernel" x1="0" x2="0.8" y1="0" y2="1">
+      <stop offset="0" stop-color="#FFF8D9" />
+      <stop offset="1" stop-color="#F2BD65" />
+    </linearGradient>
+    <linearGradient id="play" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#F3FFFF" />
+      <stop offset="1" stop-color="#9DE8FF" />
+    </linearGradient>
+    <clipPath id="bucketClip">
+      <path d="M57 116h146l-17 135a15 15 0 0 1-15 13H89a15 15 0 0 1-15-13z" />
+    </clipPath>
+  </defs>
+
+  <g transform="translate(0 -10) scale(.88)">
+    <g stroke="#572B22" stroke-width="5">
+      <circle cx="61" cy="94" r="20" fill="url(#kernel)" />
+      <circle cx="82" cy="75" r="25" fill="url(#kernel)" />
+      <circle cx="108" cy="88" r="24" fill="url(#kernel)" />
+      <circle cx="128" cy="62" r="27" fill="url(#kernel)" />
+      <circle cx="153" cy="83" r="25" fill="url(#kernel)" />
+      <circle cx="180" cy="73" r="24" fill="url(#kernel)" />
+      <circle cx="201" cy="95" r="19" fill="url(#kernel)" />
+      <circle cx="91" cy="105" r="18" fill="url(#kernel)" />
+      <circle cx="167" cy="105" r="18" fill="url(#kernel)" />
+    </g>
+    <path
+      d="M57 116h146l-17 135a15 15 0 0 1-15 13H89a15 15 0 0 1-15-13z"
+      fill="url(#bucket)"
+      stroke="#082440"
+      stroke-linejoin="round"
+      stroke-width="10"
+    />
+    <g clip-path="url(#bucketClip)" fill="#FFE6B9" opacity=".96">
+      <path d="M78 112h22l14 160H91z" />
+      <path d="M125 110h20l5 166h-19z" />
+      <path d="M171 111h21l-19 160h-18z" />
+    </g>
+    <path
+      d="M47 117c0-9 37-16 83-16s83 7 83 16v8c0 8-37 14-83 14s-83-6-83-14z"
+      fill="#FFF0CF"
+      stroke="#082440"
+      stroke-linejoin="round"
+      stroke-width="8"
+    />
+    <path
+      d="M101 157q0-12 11-6l57 35q10 6 0 12l-57 35q-11 7-11-6z"
+      fill="url(#play)"
+      stroke="#082440"
+      stroke-linejoin="round"
+      stroke-width="10"
+    />
+    <path d="M112 164v20" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="5" opacity=".9" />
+  </g>
+
+  <g font-family="Lexend, Arial, sans-serif" font-size="108" font-weight="800">
+    <text x="258" y="169" fill="#F2C45E" textLength="380" lengthAdjust="spacingAndGlyphs">Popcorn</text>
+    <text x="638" y="169" fill="#D94154" textLength="105" lengthAdjust="spacingAndGlyphs">Pl</text>
+    <path
+      d="M758 105q0-5 5-2l54 31q5 3 0 6l-54 31q-5 3-5-2z"
+      fill="#D94154"
+      stroke="#6E1529"
+      stroke-linejoin="round"
+      stroke-width="7"
+    />
+    <path d="M770 113v15" fill="none" stroke="#FFE6B9" stroke-linecap="round" stroke-width="4" opacity=".9" />
+    <text x="827" y="169" fill="#D94154" textLength="100" lengthAdjust="spacingAndGlyphs">y</text>
+  </g>
+</svg>

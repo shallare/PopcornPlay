@@ -1,0 +1,276 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile, subscription tier, watchlist, and streaming preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "plan": {
+          "type": "string",
+          "enum": ["free", "premium", "loge", "creator", "studio"]
+        },
+        "country": { "type": "string", "minLength": 2, "maxLength": 16 },
+        "lang": { "type": "string", "enum": ["fr", "en"] },
+        "defaultVisibility": { "type": "string", "enum": ["public", "private"] },
+        "defaultMicOn": { "type": "boolean" },
+        "preferredSource": { "type": "string", "maxLength": 32 },
+        "watchlistIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "username",
+        "displayName",
+        "plan",
+        "country",
+        "lang",
+        "defaultVisibility",
+        "defaultMicOn",
+        "preferredSource",
+        "watchlistIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ContinueWatchingItem": {
+      "title": "ContinueWatchingItem",
+      "description": "User playback progress and saved viewing parameters for resuming a cinema room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "catalogId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "roomCode": { "type": "string", "maxLength": 16 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "contentType": { "type": "string", "enum": ["movie", "tv"] },
+        "season": { "type": "integer" },
+        "episode": { "type": "integer" },
+        "posterUrl": { "type": "string", "maxLength": 1000 },
+        "position": { "type": "number" },
+        "duration": { "type": "number" },
+        "progressRatio": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "category": { "type": "string", "maxLength": 48 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "capacity": { "type": "integer" },
+        "sourceType": { "type": "string", "enum": ["upload", "stream_url", "embed_url"] },
+        "sourceProvider": { "type": "string", "maxLength": 32 },
+        "sourceUrl": { "type": "string", "maxLength": 1000 },
+        "audioMode": { "type": "string", "enum": ["all", "users", "none"] },
+        "videoMuted": { "type": "boolean" },
+        "micEnabled": { "type": "boolean" },
+        "tmdbNumericId": { "type": "integer" },
+        "youtubeKey": { "type": "string", "maxLength": 64 },
+        "watchedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "catalogId",
+        "title",
+        "contentType",
+        "position",
+        "duration",
+        "progressRatio",
+        "completed",
+        "watchedAt",
+        "updatedAt"
+      ]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Live, scheduled, or ended synchronized watch-party cinema room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "code": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9]+$" },
+        "hostId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "hostDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "season": { "type": "integer" },
+        "episode": { "type": "integer" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "status": { "type": "string", "enum": ["scheduled", "live", "ended"] },
+        "capacity": { "type": "integer" },
+        "sourceType": { "type": "string", "enum": ["upload", "stream_url", "embed_url"] },
+        "sourceProvider": { "type": "string", "maxLength": 32 },
+        "sourceUrl": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "posterUrl": { "type": "string", "maxLength": 1000 },
+        "tmdbId": { "type": "string", "maxLength": 64 },
+        "tmdbNumericId": { "type": "integer" },
+        "youtubeKey": { "type": "string", "maxLength": 64 },
+        "contentType": { "type": "string", "enum": ["movie", "tv"] },
+        "playbackStatus": { "type": "string", "enum": ["playing", "paused"] },
+        "playbackPosition": { "type": "number" },
+        "playbackDuration": { "type": "number" },
+        "playbackUpdatedAt": { "type": "number" },
+        "scheduledAt": { "type": "string", "maxLength": 64 },
+        "startedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "code",
+        "hostId",
+        "hostUsername",
+        "hostDisplayName",
+        "title",
+        "category",
+        "visibility",
+        "status",
+        "capacity",
+        "sourceType",
+        "sourceProvider",
+        "sourceUrl",
+        "playbackStatus",
+        "playbackPosition",
+        "playbackDuration",
+        "playbackUpdatedAt",
+        "startedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomCodeLookup": {
+      "title": "RoomCodeLookup",
+      "description": "Direct code lookup index pointing from room code to room document without exposing room lists.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9]+$" },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "status": { "type": "string", "enum": ["scheduled", "live", "ended"] },
+        "capacity": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "roomId",
+        "hostId",
+        "visibility",
+        "status",
+        "capacity",
+        "title",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomMember": {
+      "title": "RoomMember",
+      "description": "Participant seated inside a cinema room with seat index, role, and microphone state.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["host", "cohost", "viewer"] },
+        "status": { "type": "string", "enum": ["seated", "waiting", "left", "kicked"] },
+        "seatIndex": { "type": "integer" },
+        "micEnabled": { "type": "boolean" },
+        "micMutedByHost": { "type": "boolean" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "plan": { "type": "string", "enum": ["free", "premium", "loge", "creator", "studio"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomId",
+        "userId",
+        "role",
+        "status",
+        "seatIndex",
+        "micEnabled",
+        "micMutedByHost",
+        "username",
+        "displayName",
+        "plan",
+        "updatedAt"
+      ]
+    },
+    "JoinRequest": {
+      "title": "JoinRequest",
+      "description": "Pending or resolved request from a user to enter a private cinema room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "message": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "roomId",
+        "hostId",
+        "userId",
+        "username",
+        "displayName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "User moderation report submitted for a live cinema room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roomId", "reporterId", "reason", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile containing PII email, subscription tier, preferences, and watchlist IDs."
+    },
+    "/users/{userId}/continueWatching/{itemId}": {
+      "schema": { "$ref": "#/entities/ContinueWatchingItem" },
+      "description": "Owner-only viewing history and resume settings."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Synchronized watch-party rooms. Public or host-owned rooms are listable; private rooms are readable only by host or admitted members."
+    },
+    "/roomCodes/{code}": {
+      "schema": { "$ref": "#/entities/RoomCodeLookup" },
+      "description": "Get-only code lookup index for joining a room by code without listing private rooms."
+    },
+    "/rooms/{roomId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/RoomMember" },
+      "description": "Seated participants in a room, gated by parent room existence and visibility/membership."
+    },
+    "/rooms/{roomId}/joinRequests/{requesterUid}": {
+      "schema": { "$ref": "#/entities/JoinRequest" },
+      "description": "Access requests for private rooms; readable by requester or room host."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Write-only moderation reports."
+    }
+  }
+}

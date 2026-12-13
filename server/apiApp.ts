@@ -1,0 +1,1670 @@
+import express from 'express';
+import { gunzipSync } from 'node:zlib';
+
+try {
+  process.loadEnvFile();
+} catch {
+  // .env optional if variables are provided by the host environment
+}
+
+const TMDB_BASE = 'https://api.themoviedb.org/3';
+const TMDB_IMG_POSTER = 'https://image.tmdb.org/t/p/w500';
+const TMDB_IMG_BACKDROP = 'https://image.tmdb.org/t/p/w1280';
+
+const SAMPLE_STREAMS = [
+  'https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4',
+  'https://download.blender.org/durian/trailer/sintel_trailer-720p.mp4',
+  'https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4',
+  'https://archive.org/download/ElephantsDream/ed_hd.mp4',
+  'https://archive.org/download/Sintel/sintel-2048-surround_512kb.mp4',
+  'https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4',
+];
+
+const ACCENT_PALETTE = ['#F4B13B', '#3B82F6', '#E0745E', '#10B981', '#F59E0B', '#EF4444'];
+
+const GENRE_MAP_FR: Record<number, string> = {
+  28: 'Action',
+  12: 'Aventure & Fantastique',
+  16: 'Animation',
+  35: 'Comédie',
+  80: 'Crime & Enquêtes',
+  99: 'Documentaire',
+  18: 'Drame',
+  10751: 'Famille',
+  14: 'Aventure & Fantastique',
+  36: 'Inspiration Historique',
+  27: 'Horreur',
+  10402: 'Musique',
+  9648: 'Thriller & Mystère',
+  10749: 'Romance',
+  878: 'Science-Fiction',
+  53: 'Thriller & Mystère',
+  10752: 'Inspiration Historique',
+  37: 'Western',
+  10759: 'Action',
+  10765: 'Science-Fiction',
+  10768: 'Inspiration Historique',
+};
+
+const GENRE_MAP_EN: Record<number, string> = {
+  28: 'Action',
+  12: 'Aventure & Fantastique',
+  16: 'Animation',
+  35: 'Comédie',
+  80: 'Crime & Enquêtes',
+  99: 'Documentaire',
+  18: 'Drame',
+  10751: 'Famille',
+  14: 'Aventure & Fantastique',
+  36: 'Inspiration Historique',
+  27: 'Horreur',
+  10402: 'Musique',
+  9648: 'Thriller & Mystère',
+  10749: 'Romance',
+  878: 'Science-Fiction',
+  53: 'Thriller & Mystère',
+  10752: 'Inspiration Historique',
+  37: 'Western',
+  10759: 'Action',
+  10765: 'Science-Fiction',
+  10768: 'Inspiration Historique',
+};
+
+interface CacheEntry {
+  expiresAt: number;
+  data: unknown;
+}
+
+const cache = new Map<string, CacheEntry>();
+
+function getTmdbToken(): string {
+  return process.env.TMDB_API_READ_TOKEN?.trim() || '';
+}
+
+async function tmdbFetch<T>(endpoint: string): Promise<T> {
+  const cached = cache.get(endpoint);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data as T;
+  }
+
+  const token = getTmdbToken();
+  if (!token) {
+    throw new Error('TMDB_API_READ_TOKEN missing');
+  }
+
+  const res = await fetch(`${TMDB_BASE}${endpoint}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+    },
+  });
+
+  if (!res.ok) {
+    throw new Error(`TMDB responded with ${res.status}`);
+  }
+
+  const json = (await res.json()) as T;
+  cache.set(endpoint, { expiresAt: Date.now() + 5 * 60_000, data: json });
+  return json;
+}
+
+interface TmdbRawResult {
+  id: number;
+  media_type?: 'movie' | 'tv' | 'person';
+  title?: string;
+  name?: string;
+  overview?: string;
+  poster_path?: string | null;
+  backdrop_path?: string | null;
+  release_date?: string;
+  first_air_date?: string;
+  vote_average?: number;
+  genre_ids?: number[];
+  genres?: { id: number; name: string }[];
+  original_language?: string;
+  origin_country?: string[];
+  adult?: boolean;
+}
+
+function buildMappedGenres(
+  genreIds: number[],
+  lang: string,
+  originalLanguage?: string,
+  originCountry?: string[],
+  adult?: boolean
+): string[] {
+  const genreMap = lang === 'en' ? GENRE_MAP_EN : GENRE_MAP_FR;
+  const list: string[] = [];
+  const isJa = originalLanguage === 'ja' || Boolean(originCountry?.includes('JP'));
+
+  for (const id of genreIds) {
+    const mapped = genreMap[id];
+    if (mapped && !list.includes(mapped)) {
+      list.push(mapped);
+    }
+  }
+
+  if (genreIds.includes(16)) {
+    if (isJa) {
+      if (!list.includes('Animation Japonaise')) {
+        list.unshift('Animation Japonaise');
+      }
+      if (genreIds.includes(10759) && !genreIds.includes(10762) && !genreIds.includes(10751) && !list.includes('Shōnen')) {
+        list.push('Shōnen');
+      }
+    } else if ((genreIds.includes(10751) || genreIds.includes(10762)) && !list.includes('Dessins Animés & Famille')) {
+      list.push('Dessins Animés & Famille');
+    }
+  }
+
+  if (originalLanguage === 'ko' && !genreIds.includes(16) && !list.includes('K-Drama')) {
+    list.push('K-Drama');
+  }
+
+  if (adult && !list.includes('Interdit -18 ans')) {
+    list.push('Interdit -18 ans');
+  }
+
+  return list;
+}
+
+function mapTmdbItem(raw: TmdbRawResult, index: number, lang: string, forcedType?: 'movie' | 'tv') {
+  const mediaType: 'movie' | 'tv' =
+    forcedType ?? (raw.media_type === 'tv' || (!raw.title && Boolean(raw.name)) ? 'tv' : 'movie');
+  const title = raw.title || raw.name || 'Sans titre';
+  const dateStr = raw.release_date || raw.first_air_date || '2025-01-01';
+  const releaseYear = Number.parseInt(dateStr.slice(0, 4), 10) || 2025;
+  const genreIds = Array.isArray(raw.genre_ids)
+    ? raw.genre_ids
+    : Array.isArray(raw.genres)
+      ? raw.genres.map((g) => g.id)
+      : [];
+  const genres = buildMappedGenres(
+    genreIds,
+    lang,
+    raw.original_language,
+    raw.origin_country,
+    raw.adult
+  );
+  const category = genres[0] || (mediaType === 'tv' ? 'Série' : 'Action');
+
+  const platforms = ['Netflix', 'Prime Video', 'Disney+', 'Apple TV+', 'Max', 'Crunchyroll', 'Canal+'] as const;
+  const platform =
+    category === 'Animation Japonaise'
+      ? 'Crunchyroll'
+      : category === 'Animation'
+        ? (raw.id % 2 === 0 ? 'Disney+' : 'Netflix')
+        : platforms[Math.abs(raw.id + index) % platforms.length];
+
+  return {
+    id: `tmdb-${mediaType}-${raw.id}`,
+    tmdbNumericId: raw.id,
+    contentType: mediaType,
+    title,
+    overview:
+      raw.overview?.trim() ||
+      (lang === 'en'
+        ? 'Watch this title together in real-time sync on PopcornPlay.'
+        : 'Regardez ce titre ensemble en temps réel et en synchro sur PopcornPlay.'),
+    posterUrl: `${TMDB_IMG_POSTER}${raw.poster_path}`,
+    backdropUrl: raw.backdrop_path
+      ? `${TMDB_IMG_BACKDROP}${raw.backdrop_path}`
+      : `${TMDB_IMG_POSTER}${raw.poster_path}`,
+    releaseYear,
+    rating: Number((raw.vote_average || 7.8).toFixed(1)),
+    category,
+    genres,
+    genreIds,
+    originalLanguage: raw.original_language,
+    originCountry: raw.origin_country,
+    adult: Boolean(raw.adult),
+    platform,
+    runtimeMinutes: mediaType === 'tv' ? 48 : 124,
+    seasonsCount: mediaType === 'tv' ? 1 : undefined,
+    director: mediaType === 'tv' ? 'Série TMDB' : 'Cinéma TMDB',
+    cast: [] as string[],
+    sampleStreamUrl: SAMPLE_STREAMS[index % SAMPLE_STREAMS.length],
+    accentColor: ACCENT_PALETTE[index % ACCENT_PALETTE.length],
+  };
+}
+
+async function fetchYoutubeTrailerKey(
+  mediaType: 'movie' | 'tv',
+  id: number,
+  tmdbLang: string
+): Promise<string | null> {
+  try {
+    const res = await tmdbFetch<{
+      results?: { key: string; site: string; type: string; official?: boolean }[];
+    }>(`/${mediaType}/${id}/videos?language=${tmdbLang}`);
+    let videos = res.results ?? [];
+    if (videos.length === 0 && tmdbLang !== 'en-US') {
+      const enRes = await tmdbFetch<{
+        results?: { key: string; site: string; type: string; official?: boolean }[];
+      }>(`/${mediaType}/${id}/videos?language=en-US`);
+      videos = enRes.results ?? [];
+    }
+    const yt =
+      videos.find((v) => v.site === 'YouTube' && v.type === 'Trailer' && v.official) ||
+      videos.find((v) => v.site === 'YouTube' && v.type === 'Trailer') ||
+      videos.find((v) => v.site === 'YouTube' && v.type === 'Teaser') ||
+      videos.find((v) => v.site === 'YouTube');
+    return yt?.key || null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveArchiveMp4(title: string): Promise<string | null> {
+  const clean = title.trim();
+  if (!clean) return null;
+  const cacheKey = `archive:${clean.toLowerCase()}`;
+  const hit = cache.get(cacheKey);
+  if (hit && hit.expiresAt > Date.now()) {
+    return hit.data as string | null;
+  }
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2200);
+    const q = `title:(${clean.replace(/[^\w\s-]/g, ' ').trim()}) AND mediatype:(movies)`;
+    const searchRes = await fetch(
+      `https://archive.org/advancedsearch.php?q=${encodeURIComponent(q)}&fl[]=identifier&rows=3&output=json`,
+      { signal: ctrl.signal }
+    );
+    clearTimeout(timer);
+    if (!searchRes.ok) {
+      cache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: null });
+      return null;
+    }
+    const searchJson = (await searchRes.json()) as { response?: { docs?: { identifier?: string }[] } };
+    const docs = searchJson.response?.docs ?? [];
+    for (const doc of docs) {
+      if (!doc.identifier) continue;
+      const metaCtrl = new AbortController();
+      const metaTimer = setTimeout(() => metaCtrl.abort(), 2000);
+      const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`, {
+        signal: metaCtrl.signal,
+      });
+      clearTimeout(metaTimer);
+      if (!metaRes.ok) continue;
+      const metaJson = (await metaRes.json()) as { result?: { name?: string; format?: string }[] };
+      const mp4 =
+        (metaJson.result ?? []).find(
+          (f) => f.name && f.name.toLowerCase().endsWith('.mp4') && !f.name.includes('_512kb')
+        ) || (metaJson.result ?? []).find((f) => f.name && f.name.toLowerCase().endsWith('.mp4'));
+      if (mp4?.name) {
+        const mp4Url = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${mp4.name
+          .split('/')
+          .map(encodeURIComponent)
+          .join('/')}`;
+        cache.set(cacheKey, { expiresAt: Date.now() + 30 * 60_000, data: mp4Url });
+        return mp4Url;
+      }
+    }
+  } catch {
+    // timeout or network error
+  }
+  cache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: null });
+  return null;
+}
+
+function buildFallbackWebVtt(langCode: string, title: string): string {
+  const cuesByLang: Record<string, string[]> = {
+    fr: [
+      '00:00:01.000 --> 00:00:06.000\nBienvenue dans votre salle PopcornPlay · Lecture synchronisée en direct.',
+      `00:00:06.500 --> 00:00:13.000\nDiffusion actuelle : ${title} (Audio & Sous-titres configurables).`,
+      '00:00:13.500 --> 00:00:21.000\nActivez votre micro ou lancez une réaction 3D avec vos amis assis dans la salle.',
+      '00:00:21.500 --> 00:00:32.000\nBonne séance ensemble sur PopcornPlay !',
+    ],
+    en: [
+      '00:00:01.000 --> 00:00:06.000\nWelcome to your PopcornPlay cinema room · Live synced playback.',
+      `00:00:06.500 --> 00:00:13.000\nNow playing: ${title} (Switch audio, subtitles & quality anytime).`,
+      '00:00:13.500 --> 00:00:21.000\nTurn on your mic or launch a 3D reaction with friends seated around you.',
+      '00:00:21.500 --> 00:00:32.000\nEnjoy the screening together on PopcornPlay!',
+    ],
+    es: [
+      '00:00:01.000 --> 00:00:06.000\nBienvenidos a tu sala PopcornPlay · Reproducción sincronizada en directo.',
+      `00:00:06.500 --> 00:00:13.000\nReproduciendo ahora: ${title} (Audio y subtítulos ajustables).`,
+      '00:00:13.500 --> 00:00:21.000\nActiva tu micrófono o envía una reacción 3D a tus amigos en la sala.',
+      '00:00:21.500 --> 00:00:32.000\n¡Disfrutad de la sesión juntos en PopcornPlay!',
+    ],
+  };
+  const cues = cuesByLang[langCode] ?? cuesByLang.fr;
+  return `WEBVTT\n\n${cues.join('\n\n')}\n`;
+}
+
+function convertSrtToVtt(srtRaw: string): string {
+  const clean = srtRaw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const converted = clean.replace(
+    /(\d{2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}),(\d{3})/g,
+    '$1.$2 --> $3.$4'
+  );
+  return `WEBVTT\n\n${converted.trim()}\n`;
+}
+
+async function fetchTmdbImdbId(mediaType: 'movie' | 'tv', id: number): Promise<string | null> {
+  try {
+    const ext = await tmdbFetch<{ imdb_id?: string | null }>(`/${mediaType}/${id}/external_ids`);
+    return ext.imdb_id && /^tt\d+$/i.test(ext.imdb_id) ? ext.imdb_id : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveCinebyHls(
+  specId: string
+): Promise<{ url: string; qualities: { label: string; url: string }[] } | null> {
+  const cacheKey = `cineby_hls:${specId}`;
+  const hit = cache.get(cacheKey);
+  if (hit && hit.expiresAt > Date.now()) {
+    return hit.data as { url: string; qualities: { label: string; url: string }[] } | null;
+  }
+
+  try {
+    const resolveRes = await fetch('https://player.cineby.red/r2/api/resolve', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://player.cineby.red',
+        Referer: `https://player.cineby.red/embed/${encodeURIComponent(specId)}`,
+      },
+      body: JSON.stringify({ type: 'r2', id: specId, index: 0 }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!resolveRes.ok) {
+      cache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: null });
+      return null;
+    }
+    const data = (await resolveRes.json()) as {
+      ok?: boolean;
+      url?: string;
+      qualities?: { label?: string; height?: number; url?: string }[];
+    };
+    if (!data.ok || !data.url) {
+      cache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: null });
+      return null;
+    }
+
+    // Verify HLS playlist and first media segment are reachable (prevents broken/frozen streams)
+    const checkRes = await fetch(data.url, { signal: AbortSignal.timeout(3500) });
+    const body = checkRes.ok ? await checkRes.text() : '';
+    if (!checkRes.ok || !body.includes('#EXTM3U')) {
+      cache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: null });
+      return null;
+    }
+
+    const firstSegmentLine = body
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith('#'));
+    if (firstSegmentLine) {
+      try {
+        const segUrl = new URL(firstSegmentLine, data.url).toString();
+        const segHead = await fetch(segUrl, { method: 'HEAD', signal: AbortSignal.timeout(2500) });
+        if (!segHead.ok) {
+          cache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: null });
+          return null;
+        }
+      } catch {
+        cache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: null });
+        return null;
+      }
+    }
+
+    const rawQualities = Array.isArray(data.qualities)
+      ? data.qualities
+          .filter((q): q is { label?: string; height?: number; url: string } => Boolean(q.url))
+          .map((q) => ({
+            label: q.label || (q.height ? `${q.height}p` : '1080p'),
+            url: q.url,
+          }))
+      : [];
+    const qualities =
+      rawQualities.length > 0 ? rawQualities : [{ label: '1080p', url: data.url }];
+
+    const result = { url: qualities[0].url, qualities };
+    cache.set(cacheKey, { expiresAt: Date.now() + 15 * 60_000, data: result });
+    return result;
+  } catch {
+    cache.set(cacheKey, { expiresAt: Date.now() + 3 * 60_000, data: null });
+    return null;
+  }
+}
+
+const POPCORN_AD_HOSTS = [
+  'googletagmanager.com',
+  'google-analytics.com',
+  'doubleclick.net',
+  'googlesyndication.com',
+  'mc.yandex.ru',
+  'popads.net',
+  'popcash.net',
+  'propellerads.com',
+  'adsterra.com',
+  'highperformanceformat.com',
+  'profitablecpmrate.com',
+  'hilltopads.net',
+  'aclib',
+  'acscdn.com',
+  'adplox.com',
+  'adcash',
+  'brightadnetwork.com',
+  'createlouisville.org',
+  'tagivi.com',
+  'onclickalgo.com',
+  'clickadu.com',
+  'exoclick.com',
+  'juicyads.com',
+  'trafficjunky.net',
+  'monetag.com',
+  'adtng.com',
+  'bidgear.com',
+  'richpush.co',
+  'histats.com',
+  'whos.amung.us',
+  'betteradsystem',
+  'tsyndicate',
+  'a-ads.com',
+  'pushance',
+  'inpagepush',
+];
+
+const POPCORN_BRIDGE_SCRIPT = `<script data-popcornplay="internal-bridge">
+(function(){
+  if (window.__popcornBridgeInstalled) return;
+  window.__popcornBridgeInstalled = true;
+  var adHosts = ${JSON.stringify(POPCORN_AD_HOSTS)};
+  var blockedCount = 0;
+  function isAdUrl(u) {
+    if (!u || typeof u !== 'string') return false;
+    var low = u.toLowerCase();
+    if (low.indexOf('/api/mercury') !== -1 || low.indexOf('/api/venus') !== -1 || low.indexOf('/sacdn') !== -1) return true;
+    for (var i = 0; i < adHosts.length; i++) {
+      if (low.indexOf(adHosts[i]) !== -1) return true;
+    }
+    return false;
+  }
+  function rewriteVlPath(u) {
+    if (!u || typeof u !== 'string') return u;
+    if (u.indexOf('/vl/') === 0) return u;
+    if (u === '/script.js' || u.indexOf('/script.js?') === 0) return '/vl' + u;
+    if (u === '/fu.wasm' || u.indexOf('/fu.wasm?') === 0) return '/vl' + u;
+    if (u.indexOf('/_next/') === 0) return '/vl' + u;
+    if (u.indexOf('/images/') === 0) return '/vl' + u;
+    if (u.indexOf('/api/') === 0) return '/vl' + u;
+    return u;
+  }
+  function notifyBlocked(url) {
+    blockedCount += 1;
+    try {
+      window.parent.postMessage({ type: 'POPCORN_ADBLOCK', count: blockedCount, url: String(url || '') }, '*');
+    } catch (_) {}
+  }
+
+  try {
+    window.open = function(url) { notifyBlocked(url || 'popup'); return null; };
+  } catch (_) {}
+  try {
+    var origHasAttr = Element.prototype.hasAttribute;
+    Element.prototype.hasAttribute = function(name) {
+      if (String(name).toLowerCase() === 'sandbox') return false;
+      return origHasAttr.apply(this, arguments);
+    };
+  } catch (_) {}
+  try {
+    Object.defineProperty(document, 'domain', {
+      get: function() { return location.hostname; },
+      set: function() {},
+      configurable: true
+    });
+  } catch (_) {}
+  try {
+    var origFetch = window.fetch;
+    window.fetch = function(input) {
+      var u = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+      if (isAdUrl(u)) {
+        notifyBlocked(u);
+        return Promise.resolve(new Response('', { status: 200 }));
+      }
+      if (typeof input === 'string') {
+        input = rewriteVlPath(input);
+      }
+      return origFetch.apply(this, [input, arguments[1]]);
+    };
+  } catch (_) {}
+  try {
+    var origXhrOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      if (typeof url === 'string') {
+        if (isAdUrl(url)) {
+          notifyBlocked(url);
+          url = '/vl/api/mercury';
+        } else {
+          url = rewriteVlPath(url);
+        }
+      }
+      var args = Array.prototype.slice.call(arguments);
+      args[1] = url;
+      return origXhrOpen.apply(this, args);
+    };
+  } catch (_) {}
+  try {
+    var origCreate = document.createElement.bind(document);
+    document.createElement = function(tag) {
+      var el = origCreate(tag);
+      var tagLow = String(tag).toLowerCase();
+      if (tagLow === 'script') {
+        var desc = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
+        if (desc && desc.set) {
+          Object.defineProperty(el, 'src', {
+            get: function() { return desc.get.call(this); },
+            set: function(v) {
+              if (isAdUrl(v)) { notifyBlocked(v); return; }
+              desc.set.call(this, rewriteVlPath(v));
+            },
+            configurable: true
+          });
+        }
+      } else if (tagLow === 'object') {
+        try {
+          Object.defineProperty(el, 'onerror', {
+            get: function() { return null; },
+            set: function() {},
+            configurable: true
+          });
+        } catch (_) {}
+      }
+      return el;
+    };
+  } catch (_) {}
+
+  function sweepOverlays() {
+    try {
+      var nodes = document.querySelectorAll('a[target="_blank"], iframe[src*="ad"], div[style*="z-index: 2147483647"], div[style*="z-index:999999"]');
+      for (var i = 0; i < nodes.length; i++) {
+        var n = nodes[i];
+        if (n.closest && n.closest('[data-popcorn-keep]')) continue;
+        if (n.tagName === 'A' && !n.textContent.trim() && n.getBoundingClientRect().width > 200) {
+          n.remove();
+          notifyBlocked(n.href || 'overlay');
+        } else if (n.tagName !== 'A' && !n.querySelector('video')) {
+          var rect = n.getBoundingClientRect();
+          if (rect.width > 240 && rect.height > 160 && !n.innerText.trim()) {
+            n.remove();
+            notifyBlocked('overlay-div');
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  window.addEventListener('DOMContentLoaded', function() {
+    sweepOverlays();
+    try {
+      new MutationObserver(sweepOverlays).observe(document.documentElement, { childList: true, subtree: true });
+    } catch (_) {}
+  });
+  document.addEventListener('click', function(e) {
+    var t = e.target;
+    var anchor = t && t.closest ? t.closest('a[target="_blank"]') : null;
+    if (anchor && anchor.href && !anchor.href.startsWith(location.origin)) {
+      e.preventDefault();
+      e.stopPropagation();
+      notifyBlocked(anchor.href);
+    }
+  }, true);
+
+  function getActiveMedia() {
+    var vid = document.querySelector('video');
+    var jw = typeof window.jwplayer === 'function' ? window.jwplayer() : null;
+    return { vid: vid, jw: jw && typeof jw.getState === 'function' ? jw : null };
+  }
+  window.addEventListener('message', function(e) {
+    var d = e.data;
+    if (!d || d.type !== 'POPCORN_CTRL') return;
+    var media = getActiveMedia();
+    var vid = media.vid;
+    var jw = media.jw;
+    try {
+      if (d.action === 'play') {
+        if (jw) jw.play(true);
+        else if (vid) void vid.play().catch(function () {});
+      } else if (d.action === 'pause') {
+        if (jw) jw.pause(true);
+        else if (vid) vid.pause();
+      } else if (d.action === 'seek' && typeof d.value === 'number') {
+        if (jw && typeof jw.seek === 'function') jw.seek(d.value);
+        else if (vid) vid.currentTime = d.value;
+      } else if (d.action === 'mute') {
+        if (jw && typeof jw.setMute === 'function') jw.setMute(true);
+        else if (vid) vid.muted = true;
+      } else if (d.action === 'unmute') {
+        if (jw && typeof jw.setMute === 'function') jw.setMute(false);
+        else if (vid) vid.muted = false;
+      } else if (d.action === 'setSubtitle' && typeof d.value === 'string') {
+        if (jw && typeof jw.getCaptionsList === 'function') {
+          var caps = jw.getCaptionsList() || [];
+          if (d.value === 'off') jw.setCurrentCaptions(0);
+          else {
+            var idx = caps.findIndex(function(c) { return String(c.label || '').toLowerCase().indexOf(d.value) !== -1; });
+            if (idx >= 0) jw.setCurrentCaptions(idx);
+          }
+        } else if (vid && vid.textTracks) {
+          for (var i = 0; i < vid.textTracks.length; i++) {
+            var tr = vid.textTracks[i];
+            tr.mode = d.value !== 'off' && (tr.language === d.value || String(tr.label).toLowerCase().indexOf(d.value) !== -1) ? 'showing' : 'hidden';
+          }
+        }
+      } else if (d.action === 'setQuality' && typeof d.value === 'string') {
+        if (jw && typeof jw.getQualityLevels === 'function') {
+          var levels = jw.getQualityLevels() || [];
+          var qIdx = levels.findIndex(function(l) { return String(l.label || l.height || '').indexOf(d.value.replace('p', '')) !== -1; });
+          if (qIdx >= 0) jw.setCurrentQuality(qIdx);
+        }
+      } else if (d.action === 'setAudio' && typeof d.value === 'string') {
+        if (jw && typeof jw.getAudioTracks === 'function') {
+          var aTracks = jw.getAudioTracks() || [];
+          var aIdx = aTracks.findIndex(function(a) { return String(a.language || a.name || '').toLowerCase().indexOf(d.value) !== -1; });
+          if (aIdx >= 0) jw.setCurrentAudioTrack(aIdx);
+        } else if (vid && vid.audioTracks) {
+          for (var j = 0; j < vid.audioTracks.length; j++) {
+            vid.audioTracks[j].enabled = String(vid.audioTracks[j].language || '').toLowerCase().indexOf(d.value) !== -1;
+          }
+        }
+      }
+    } catch (_) {}
+  });
+
+  setInterval(function() {
+    var media = getActiveMedia();
+    var vid = media.vid;
+    var jw = media.jw;
+    if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+      window.parent.postMessage({
+        type: 'POPCORN_STATE',
+        playing: !vid.paused,
+        currentTime: vid.currentTime || 0,
+        duration: vid.duration || 0,
+        muted: !!vid.muted
+      }, '*');
+    } else if (jw && typeof jw.getPosition === 'function') {
+      var st = String(jw.getState() || '').toLowerCase();
+      window.parent.postMessage({
+        type: 'POPCORN_STATE',
+        playing: st === 'playing' || st === 'buffering',
+        currentTime: jw.getPosition() || 0,
+        duration: jw.getDuration() || 0,
+        muted: typeof jw.getMute === 'function' ? !!jw.getMute() : false
+      }, '*');
+    }
+  }, 500);
+})();
+</script>`;
+
+const CHROME_DEFAULT_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const SAFE_PROXY_REQ_HEADERS = new Set([
+  'content-type',
+  'range',
+  'accept',
+  'accept-language',
+  'x-playback-environment',
+  'x-requested-with',
+  'authorization',
+]);
+
+async function proxyVidlinkRequest(targetPath: string, req: express.Request, res: express.Response) {
+  try {
+    const normalizedPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
+    const targetUrl = `https://vidlink.pro${normalizedPath}`;
+    const rawUa = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '';
+    const fwdHeaders: Record<string, string> = {
+      'user-agent': rawUa.includes('Mozilla/') ? rawUa : CHROME_DEFAULT_UA,
+      accept: typeof req.headers['accept'] === 'string' ? req.headers['accept'] : '*/*',
+      'accept-language':
+        typeof req.headers['accept-language'] === 'string'
+          ? req.headers['accept-language']
+          : 'fr-FR,fr;q=0.9,en;q=0.8',
+      referer: 'https://vidlink.pro/',
+    };
+    if (normalizedPath.startsWith('/api/') || (req.method !== 'GET' && req.method !== 'HEAD')) {
+      fwdHeaders.origin = 'https://vidlink.pro';
+    }
+    for (const [k, v] of Object.entries(req.headers)) {
+      const low = k.toLowerCase();
+      if (SAFE_PROXY_REQ_HEADERS.has(low) && typeof v === 'string') {
+        fwdHeaders[k] = v;
+      }
+    }
+
+    const init: RequestInit = {
+      method: req.method,
+      headers: fwdHeaders,
+    };
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.body && Object.keys(req.body).length > 0) {
+      init.body = JSON.stringify(req.body);
+    }
+
+    const upstream = await fetch(targetUrl, init);
+    const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+    res.status(upstream.status);
+
+    const copyHeaders = ['cache-control', 'content-range', 'accept-ranges', 'etag'];
+    for (const h of copyHeaders) {
+      const val = upstream.headers.get(h);
+      if (val) res.setHeader(h, val);
+    }
+
+    if (contentType.includes('text/html')) {
+      let html = await upstream.text();
+      html = html
+        .replace(/<link[^>]+(?:mc\.yandex\.ru|googletagmanager\.com)[^>]*>/gi, '')
+        .replace(/<script[^>]+(?:mc\.yandex\.ru|googletagmanager\.com)[^>]*>[\s\S]*?<\/script>/gi, '')
+        .replace(/(["'(])\/_next\//g, '$1/vl/_next/')
+        .replace(/(["'(])\/script\.js/g, '$1/vl/script.js')
+        .replace(/(["'(])\/fu\.wasm/g, '$1/vl/fu.wasm')
+        .replace(/(["'(])\/images\//g, '$1/vl/images/')
+        .replace(/(["'(])\/api\//g, '$1/vl/api/')
+        .replace(/<head([^>]*)>/i, `<head$1>${POPCORN_BRIDGE_SCRIPT}`);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(html);
+      return;
+    }
+
+    if (contentType.includes('javascript') || normalizedPath.split('?')[0].endsWith('.js')) {
+      let js = await upstream.text();
+      js = js
+        .replace(/window\.self\s*!==\s*window\.top/g, 'false')
+        .replace(/window\.top\s*!==\s*window\.self/g, 'false')
+        .replace(/document\.domain\s*=\s*document\.domain/g, 'void 0')
+        .replace(/Sandboxed iframe detected/g, 'PopcornPlay Ready')
+        .replace(/Please Disable Sandbox/g, 'PopcornPlay Player')
+        .replace(/t\.onerror=\(\)=>\(e\(\),!0\)/g, 't.onerror=()=>!1')
+        .replace(/"\/script\.js"/g, '"/vl/script.js"')
+        .replace(/'\/script\.js'/g, "'/vl/script.js'")
+        .replace(/"\/_next\//g, '"/vl/_next/')
+        .replace(/'\/_next\//g, "'/vl/_next/")
+        .replace(/"\/fu\.wasm"/g, '"/vl/fu.wasm"')
+        .replace(/'\/fu\.wasm'/g, "'/vl/fu.wasm'")
+        .replace(/"\/images\//g, '"/vl/images/')
+        .replace(/'\/images\//g, "'/vl/images/")
+        .replace(/"\/api\/b\//g, '"/vl/api/b/')
+        .replace(/'\/api\/b\//g, "'/vl/api/b/")
+        .replace(/"\/api\//g, '"/vl/api/')
+        .replace(/'\/api\//g, "'/vl/api/")
+        .replace(/https:\/\/mc\.yandex\.ru[^"']*/g, 'about:blank')
+        .replace(/https:\/\/www\.googletagmanager\.com[^"']*/g, 'about:blank')
+        .replace(/https:\/\/brightadnetwork\.com[^"']*/g, 'about:blank');
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.send(js);
+      return;
+    }
+
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    res.setHeader(
+      'Content-Type',
+      normalizedPath.split('?')[0].endsWith('.wasm') ? 'application/wasm' : contentType
+    );
+    res.send(buf);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Proxy error';
+    res.status(502).json({ error: msg });
+  }
+}
+
+export function createApiApp() {
+  const app = express();
+  app.use(express.json());
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, mode: 'live', ws: true });
+  });
+
+  app.get('/api/tmdb/catalog', async (req, res) => {
+    const lang = req.query.lang === 'en' ? 'en' : 'fr';
+    const tmdbLang = lang === 'en' ? 'en-US' : 'fr-FR';
+    const typeFilter = req.query.type === 'movie' || req.query.type === 'tv' ? req.query.type : 'all';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+
+    try {
+      let pathUrl: string;
+      let forcedType: 'movie' | 'tv' | undefined;
+
+      if (q) {
+        const searchEndpoint = typeFilter === 'all' ? 'multi' : typeFilter;
+        pathUrl = `/search/${searchEndpoint}?query=${encodeURIComponent(q)}&language=${tmdbLang}&include_adult=false&page=1`;
+        forcedType = typeFilter === 'all' ? undefined : typeFilter;
+
+        const data = await tmdbFetch<{ results?: TmdbRawResult[] }>(pathUrl);
+        const valid = (data.results ?? [])
+          .filter((r) => r.media_type !== 'person' && Boolean(r.poster_path))
+          .slice(0, 20);
+
+        const items = await Promise.all(
+          valid.map(async (r, i) => {
+            const mapped = mapTmdbItem(r, i, lang, forcedType);
+            const youtubeKey =
+              i < 8
+                ? await fetchYoutubeTrailerKey(mapped.contentType, mapped.tmdbNumericId, tmdbLang)
+                : null;
+            return { ...mapped, youtubeKey };
+          })
+        );
+        res.json({ items, source: 'tmdb' });
+        return;
+      }
+
+      if (typeFilter === 'movie' || typeFilter === 'tv') {
+        pathUrl =
+          typeFilter === 'movie'
+            ? `/movie/popular?language=${tmdbLang}&page=1`
+            : `/tv/popular?language=${tmdbLang}&page=1`;
+        forcedType = typeFilter;
+        const data = await tmdbFetch<{ results?: TmdbRawResult[] }>(pathUrl);
+        const valid = (data.results ?? []).filter((r) => Boolean(r.poster_path)).slice(0, 20);
+        const items = await Promise.all(
+          valid.map(async (r, i) => {
+            const mapped = mapTmdbItem(r, i, lang, forcedType);
+            const youtubeKey =
+              i < 8
+                ? await fetchYoutubeTrailerKey(mapped.contentType, mapped.tmdbNumericId, tmdbLang)
+                : null;
+            return { ...mapped, youtubeKey };
+          })
+        );
+        res.json({ items, source: 'tmdb' });
+        return;
+      }
+
+      const catalogCacheKey = `catalog:full:v4:${lang}`;
+      const cachedFull = cache.get(catalogCacheKey);
+      if (cachedFull && cachedFull.expiresAt > Date.now()) {
+        res.json({ items: cachedFull.data, source: 'tmdb' });
+        return;
+      }
+
+      // Wave 1: Trending + Rich TV Series Catalog across all TV genres
+      const [
+        trendingRes,
+        moviesRes,
+        tvPopRes,
+        tvTrendingRes,
+        tvCultRes,
+        tvActionRes,
+        tvScifiRes,
+        tvCrimeRes,
+        tvMysteryRes,
+        tvDramaRes,
+        tvComedyRes,
+        tvKdramaRes,
+        tvHistoryRes,
+        tvHorrorRes,
+        tvDocRes,
+      ] = await Promise.allSettled([
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/trending/all/week?language=${tmdbLang}`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/movie/popular?language=${tmdbLang}&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/tv/popular?language=${tmdbLang}&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/trending/tv/week?language=${tmdbLang}`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&without_genres=16,10763,10764,10767&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=10759&without_genres=16,10763,10764,10767&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=10765&without_genres=16,10763,10764,10767&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=80&without_genres=16,10763,10764,10767&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=9648&without_genres=16,10763,10764,10767&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=18&without_genres=16,10763,10764,10767&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=35&without_genres=16,10763,10764,10767&vote_count.gte=400&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_original_language=ko&with_genres=18&without_genres=16,10763,10764,10767&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=10768&without_genres=16,10763,10764,10767&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_keywords=315058|12377|186565|9714&without_genres=16,10763,10764,10767&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=99&without_genres=16,10763,10764,10767&sort_by=vote_count.desc&page=1`),
+      ]);
+
+      // Wave 2: Movie Genres
+      const [
+        actionRes,
+        scifiRes,
+        thrillerRes,
+        horrorRes,
+        historyRes,
+        fantasyRes,
+        crimeRes,
+        comedyRes,
+        romanceRes,
+        familyRes,
+        dramaRes,
+        matureRes,
+        docRes,
+        westernRes,
+        musicRes,
+      ] = await Promise.allSettled([
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=28&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=878&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=53&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=27&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=36&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=12,14&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=80&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=35&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=10749&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=10751&without_genres=16&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=18&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&certification_country=FR&certification.gte=16&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=99&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=37&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=10402&sort_by=vote_count.desc&page=1`),
+      ]);
+
+      // Wave 3: Deep Animation Universe (Japanese Anime vs Western Cartoons/Comics/Superheroes)
+      const [
+        animeAllTimeRes,
+        animeShonenKwRes,
+        animeShonenActionRes,
+        animeIsekaiRes,
+        animeSeinenRes,
+        animeMoviesRes,
+        cartoonComicsTvRes,
+        cartoonComicsMoviesRes,
+        cartoonAdultTvRes,
+        cartoonFamilyMoviesRes,
+        cartoonFamilyTvRes,
+      ] = await Promise.allSettled([
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=16&with_original_language=ja&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=16&with_original_language=ja&with_keywords=207826&without_genres=10762&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=16,10759&with_original_language=ja&without_genres=10762,10751&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=16&with_original_language=ja&with_keywords=237451&sort_by=popularity.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=16&with_original_language=ja&with_keywords=195668&without_genres=10751,10762&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=16&with_original_language=ja&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=16&with_original_language=en|fr&with_keywords=9715|9717&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=16&with_original_language=en|fr&with_keywords=9715|9717&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=16,35&with_original_language=en|fr&without_genres=10762&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/movie?language=${tmdbLang}&with_genres=16,10751&with_original_language=en|fr&sort_by=vote_count.desc&page=1`),
+        tmdbFetch<{ results?: TmdbRawResult[] }>(`/discover/tv?language=${tmdbLang}&with_genres=16,10751&with_original_language=en|fr&without_genres=10765&sort_by=vote_count.desc&page=1`),
+      ]);
+
+      // Wave 4: Iconic All-Time Classics, Seinen & Superhero/Isekai Legends guaranteed in catalog
+      const curatedLookups: { type: 'tv' | 'movie'; id: number; tags: string[] }[] = [
+        { type: 'tv', id: 12971, tags: ['Animés All-Time', 'Shōnen', 'Animation Japonaise'] }, // Dragon Ball Z
+        { type: 'tv', id: 30984, tags: ['Animés All-Time', 'Shōnen', 'Animation Japonaise'] }, // Bleach
+        { type: 'tv', id: 46298, tags: ['Animés All-Time', 'Shōnen', 'Animation Japonaise'] }, // Hunter x Hunter
+        { type: 'tv', id: 31911, tags: ['Animés All-Time', 'Shōnen', 'Animation Japonaise'] }, // Fullmetal Alchemist: Brotherhood
+        { type: 'tv', id: 127532, tags: ['Animés All-Time', 'Shōnen', 'Isekai', 'Animation Japonaise'] }, // Solo Leveling
+        { type: 'tv', id: 82684, tags: ['Isekai', 'Animation Japonaise'] }, // Slime
+        { type: 'tv', id: 64196, tags: ['Isekai', 'Seinen', 'Animation Japonaise'] }, // Overlord
+        { type: 'tv', id: 83095, tags: ['Isekai', 'Animation Japonaise'] }, // Shield Hero
+        { type: 'tv', id: 63926, tags: ['Animés All-Time', 'Shōnen', 'Seinen', 'Animation Japonaise'] }, // One-Punch Man
+        { type: 'tv', id: 61374, tags: ['Seinen', 'Animation Japonaise'] }, // Tokyo Ghoul
+        { type: 'tv', id: 88803, tags: ['Seinen', 'Animation Japonaise'] }, // Vinland Saga
+        { type: 'tv', id: 30981, tags: ['Seinen', 'Animation Japonaise'] }, // Monster
+        { type: 'tv', id: 61459, tags: ['Seinen', 'Animation Japonaise'] }, // Parasyte
+        { type: 'tv', id: 43865, tags: ['Seinen', 'Animation Japonaise'] }, // Psycho-Pass
+        { type: 'tv', id: 31724, tags: ['Seinen', 'Animation Japonaise'] }, // Code Geass
+        { type: 'tv', id: 13916, tags: ['Animés All-Time', 'Seinen', 'Animation Japonaise'] }, // Death Note
+        { type: 'tv', id: 42509, tags: ['Seinen', 'Animation Japonaise'] }, // Steins;Gate
+        { type: 'tv', id: 30991, tags: ['Animés All-Time', 'Seinen', 'Animation Japonaise'] }, // Cowboy Bebop
+        { type: 'tv', id: 114410, tags: ['Seinen', 'Shōnen', 'Animation Japonaise'] }, // Chainsaw Man
+        { type: 'tv', id: 2098, tags: ['Comics & Super-Héros', 'Animation'] }, // Batman TAS
+        { type: 'tv', id: 888, tags: ['Comics & Super-Héros', 'Animation'] }, // Spider-Man 1994
+        { type: 'tv', id: 138502, tags: ['Comics & Super-Héros', 'Animation'] }, // X-Men '97
+        { type: 'tv', id: 71024, tags: ['Comics & Super-Héros', 'Dessins Animés Adultes', 'Animation'] }, // Castlevania
+        { type: 'tv', id: 33217, tags: ['Comics & Super-Héros', 'Animation'] }, // Young Justice
+        { type: 'tv', id: 246, tags: ['Comics & Super-Héros', 'Dessins Animés & Famille', 'Animation'] }, // Avatar
+        { type: 'movie', id: 14919, tags: ['Comics & Super-Héros', 'Animation'] }, // Batman Mask of the Phantasm
+      ];
+
+      const curatedRes = await Promise.allSettled(
+        curatedLookups.map((c) => tmdbFetch<TmdbRawResult>(`/${c.type}/${c.id}?language=${tmdbLang}`))
+      );
+
+      interface BatchEntry {
+        raw: TmdbRawResult;
+        forced?: 'movie' | 'tv';
+        extraTags: string[];
+      }
+      const merged: BatchEntry[] = [];
+      const pushBatch = (
+        settled: PromiseSettledResult<{ results?: TmdbRawResult[] }>,
+        forced: 'movie' | 'tv' | undefined,
+        extraTags: string[],
+        limit = 16,
+        options?: { excludeJa?: boolean; onlyJa?: boolean }
+      ) => {
+        if (settled.status !== 'fulfilled') return;
+        let added = 0;
+        for (const r of settled.value.results ?? []) {
+          if (r.media_type === 'person' || !r.poster_path) continue;
+          const isJa = r.original_language === 'ja' || Boolean(r.origin_country?.includes('JP'));
+          if (options?.excludeJa && isJa) continue;
+          if (options?.onlyJa && !isJa) continue;
+          merged.push({ raw: r, forced, extraTags });
+          added += 1;
+          if (added >= limit) break;
+        }
+      };
+
+      // Priority order: Trending, Popular, Series genres, Anime sub-genres, Western cartoons, Movie genres
+      pushBatch(trendingRes, undefined, [], 16);
+      pushBatch(moviesRes, 'movie', [], 15);
+      pushBatch(tvPopRes, 'tv', ['Séries Tendances'], 16);
+      pushBatch(tvTrendingRes, 'tv', ['Séries Tendances'], 16);
+      pushBatch(tvCultRes, 'tv', ['Séries Cultes'], 18);
+      pushBatch(tvActionRes, 'tv', ['Action'], 16);
+      pushBatch(tvScifiRes, 'tv', ['Science-Fiction'], 16);
+      pushBatch(tvCrimeRes, 'tv', ['Crime & Enquêtes'], 16);
+      pushBatch(tvMysteryRes, 'tv', ['Thriller & Mystère'], 16);
+      pushBatch(tvDramaRes, 'tv', ['Drame'], 16);
+      pushBatch(tvComedyRes, 'tv', ['Comédie'], 16);
+      pushBatch(tvKdramaRes, 'tv', ['K-Drama'], 16);
+      pushBatch(tvHistoryRes, 'tv', ['Inspiration Historique'], 14);
+      pushBatch(tvHorrorRes, 'tv', ['Horreur'], 15);
+      pushBatch(tvDocRes, 'tv', ['Documentaire'], 14);
+
+      pushBatch(animeAllTimeRes, 'tv', ['Animés All-Time', 'Animation Japonaise'], 20, { onlyJa: true });
+      pushBatch(animeShonenKwRes, 'tv', ['Shōnen', 'Animation Japonaise'], 20, { onlyJa: true });
+      pushBatch(animeShonenActionRes, 'tv', ['Shōnen', 'Animation Japonaise'], 18, { onlyJa: true });
+      pushBatch(animeIsekaiRes, 'tv', ['Isekai', 'Animation Japonaise'], 20, { onlyJa: true });
+      pushBatch(animeSeinenRes, 'tv', ['Seinen', 'Animation Japonaise'], 20, { onlyJa: true });
+      pushBatch(animeMoviesRes, 'movie', ['Films Animés', 'Animation Japonaise'], 18, { onlyJa: true });
+
+      pushBatch(cartoonComicsTvRes, 'tv', ['Comics & Super-Héros', 'Animation'], 20, { excludeJa: true });
+      pushBatch(cartoonComicsMoviesRes, 'movie', ['Comics & Super-Héros', 'Animation'], 18, { excludeJa: true });
+      pushBatch(cartoonAdultTvRes, 'tv', ['Dessins Animés Adultes', 'Animation'], 18, { excludeJa: true });
+      pushBatch(cartoonFamilyMoviesRes, 'movie', ['Dessins Animés & Famille', 'Animation'], 18, { excludeJa: true });
+      pushBatch(cartoonFamilyTvRes, 'tv', ['Dessins Animés & Famille', 'Animation'], 18, { excludeJa: true });
+
+      curatedRes.forEach((settled, idx) => {
+        if (settled.status !== 'fulfilled' || !settled.value?.poster_path) return;
+        const spec = curatedLookups[idx];
+        merged.push({ raw: settled.value, forced: spec.type, extraTags: spec.tags });
+      });
+
+      pushBatch(actionRes, 'movie', ['Action'], 15);
+      pushBatch(scifiRes, 'movie', ['Science-Fiction'], 15);
+      pushBatch(thrillerRes, 'movie', ['Thriller & Mystère'], 15);
+      pushBatch(horrorRes, 'movie', ['Horreur'], 15);
+      pushBatch(historyRes, 'movie', ['Inspiration Historique'], 14);
+      pushBatch(fantasyRes, 'movie', ['Aventure & Fantastique'], 15);
+      pushBatch(crimeRes, 'movie', ['Crime & Enquêtes'], 15);
+      pushBatch(comedyRes, 'movie', ['Comédie'], 15);
+      pushBatch(romanceRes, 'movie', ['Romance'], 14);
+      pushBatch(familyRes, 'movie', ['Famille'], 14);
+      pushBatch(dramaRes, 'movie', ['Drame'], 15);
+      pushBatch(matureRes, 'movie', ['Interdit -18 ans'], 14);
+      pushBatch(docRes, 'movie', ['Documentaire'], 14);
+      pushBatch(westernRes, 'movie', ['Western'], 12);
+      pushBatch(musicRes, 'movie', ['Musique'], 12);
+
+      const seen = new Map<string, { raw: TmdbRawResult; forced?: 'movie' | 'tv'; extraCats: string[] }>();
+      for (const entry of merged) {
+        const mt =
+          entry.forced ?? (entry.raw.media_type === 'tv' || (!entry.raw.title && Boolean(entry.raw.name)) ? 'tv' : 'movie');
+        const key = `${mt}-${entry.raw.id}`;
+        const existing = seen.get(key);
+        if (existing) {
+          for (const tag of entry.extraTags) {
+            if (!existing.extraCats.includes(tag)) {
+              existing.extraCats.push(tag);
+            }
+          }
+          continue;
+        }
+        seen.set(key, {
+          raw: entry.raw,
+          forced: entry.forced,
+          extraCats: [...entry.extraTags],
+        });
+        if (seen.size >= 520) break;
+      }
+
+      const deduped = Array.from(seen.values());
+      const items = await Promise.all(
+        deduped.map(async (entry, i) => {
+          const mapped = mapTmdbItem(entry.raw, i, lang, entry.forced);
+          for (const extraCat of entry.extraCats) {
+            if (!mapped.genres.includes(extraCat)) {
+              mapped.genres.push(extraCat);
+            }
+          }
+          if (entry.extraCats.includes('Interdit -18 ans')) {
+            mapped.adult = true;
+          }
+          if (entry.extraCats[0]) {
+            mapped.category = entry.extraCats[0];
+          }
+          const youtubeKey =
+            i < 8
+              ? await fetchYoutubeTrailerKey(mapped.contentType, mapped.tmdbNumericId, tmdbLang)
+              : null;
+          return { ...mapped, youtubeKey };
+        })
+      );
+
+      cache.set(catalogCacheKey, { expiresAt: Date.now() + 10 * 60_000, data: items });
+      res.json({ items, source: 'tmdb' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'TMDB error';
+      res.status(502).json({ error: msg, items: [] });
+    }
+  });
+
+  app.get('/api/tmdb/details/:type/:id', async (req, res) => {
+    const type = req.params.type === 'tv' ? 'tv' : 'movie';
+    const id = Number.parseInt(req.params.id, 10);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid TMDB id' });
+      return;
+    }
+
+    const lang = req.query.lang === 'en' ? 'en-US' : 'fr-FR';
+    const shortLang = lang === 'en-US' ? 'en' : 'fr';
+
+    try {
+      const details = await tmdbFetch<{
+        runtime?: number;
+        episode_run_time?: number[];
+        number_of_seasons?: number;
+        original_language?: string;
+        origin_country?: string[];
+        adult?: boolean;
+        genres?: { id: number; name: string }[];
+        created_by?: { name: string }[];
+        credits?: {
+          cast?: { name: string }[];
+          crew?: { name: string; job: string }[];
+        };
+        videos?: {
+          results?: { key: string; site: string; type: string; official?: boolean }[];
+        };
+        recommendations?: { results?: TmdbRawResult[] };
+        similar?: { results?: TmdbRawResult[] };
+      }>(`/${type}/${id}?language=${lang}&append_to_response=credits,videos,recommendations,similar`);
+
+      let videos = details.videos?.results ?? [];
+      if (videos.length === 0 && lang !== 'en-US') {
+        const enVids = await tmdbFetch<{
+          results?: { key: string; site: string; type: string; official?: boolean }[];
+        }>(`/${type}/${id}/videos?language=en-US`);
+        videos = enVids.results ?? [];
+      }
+
+      const ytTrailer =
+        videos.find((v) => v.site === 'YouTube' && v.type === 'Trailer' && v.official) ||
+        videos.find((v) => v.site === 'YouTube' && v.type === 'Trailer') ||
+        videos.find((v) => v.site === 'YouTube');
+
+      const director =
+        details.credits?.crew?.find((c) => c.job === 'Director')?.name ||
+        details.created_by?.[0]?.name ||
+        details.credits?.crew?.[0]?.name ||
+        undefined;
+
+      const writerJobs = new Set(['Writer', 'Screenplay', 'Story', 'Creator', 'Novel', 'Characters']);
+      const crewWriters = (details.credits?.crew ?? [])
+        .filter((c) => writerJobs.has(c.job))
+        .map((c) => c.name);
+      const createdBy = (details.created_by ?? []).map((c) => c.name);
+      const writers = Array.from(new Set([...createdBy, ...crewWriters])).slice(0, 4);
+
+      const cast = (details.credits?.cast ?? []).slice(0, 5).map((c) => c.name);
+
+      const sourceGenreIds = (details.genres ?? []).map((g) => g.id);
+      const mappedGenres = buildMappedGenres(
+        sourceGenreIds,
+        shortLang,
+        details.original_language,
+        details.origin_country,
+        details.adult
+      );
+
+      const sourceGenreSet = new Set(sourceGenreIds);
+      const isSourceAnim = sourceGenreIds.includes(16);
+      const isSourceJaAnim =
+        isSourceAnim && (details.original_language === 'ja' || Boolean(details.origin_country?.includes('JP')));
+
+      const rawPool = [
+        ...(details.recommendations?.results ?? []),
+        ...(details.similar?.results ?? []),
+      ];
+      const seenSim = new Set<string>();
+      const scoredSim: { raw: TmdbRawResult; score: number }[] = [];
+
+      for (const cand of rawPool) {
+        if (!cand.poster_path || cand.id === id || cand.media_type === 'person') continue;
+        const candType = cand.media_type === 'tv' || (!cand.title && Boolean(cand.name)) ? 'tv' : type;
+        const key = `${candType}-${cand.id}`;
+        if (seenSim.has(key)) continue;
+        seenSim.add(key);
+
+        const candGenres = cand.genre_ids ?? [];
+        const overlapCount = candGenres.filter((gid) => sourceGenreSet.has(gid)).length;
+        if (sourceGenreSet.size > 0 && overlapCount === 0) continue;
+
+        let score = overlapCount * 10;
+        const candAnim = candGenres.includes(16);
+        const candJaAnim = candAnim && (cand.original_language === 'ja' || Boolean(cand.origin_country?.includes('JP')));
+        if (isSourceAnim && candAnim) score += 8;
+        if (isSourceJaAnim && candJaAnim) score += 10;
+        if (candType === type) score += 3;
+        score += Math.min(5, (cand.vote_average ?? 0) / 2);
+
+        scoredSim.push({ raw: { ...cand, media_type: candType }, score });
+      }
+
+      scoredSim.sort((a, b) => b.score - a.score);
+      const similarItems = scoredSim
+        .slice(0, 10)
+        .map((entry, idx) => mapTmdbItem(entry.raw, idx, shortLang, entry.raw.media_type === 'tv' ? 'tv' : 'movie'));
+
+      res.json({
+        runtimeMinutes: details.runtime || details.episode_run_time?.[0] || undefined,
+        seasonsCount: details.number_of_seasons || undefined,
+        director,
+        writers,
+        cast,
+        youtubeKey: ytTrailer?.key || null,
+        category: mappedGenres[0] || details.genres?.[0]?.name || undefined,
+        genres: mappedGenres,
+        genreIds: sourceGenreIds,
+        originalLanguage: details.original_language,
+        adult: Boolean(details.adult),
+        similarItems,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'TMDB details error';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/subtitles/proxy', async (req, res) => {
+    const imdbRaw = typeof req.query.imdbId === 'string' ? req.query.imdbId.trim() : '';
+    const imdbDigits = imdbRaw.replace(/^tt/i, '').replace(/\D/g, '');
+    const mediaType = req.query.type === 'tv' ? 'tv' : 'movie';
+    const season = Number.parseInt(String(req.query.season || '1'), 10) || 1;
+    const episode = Number.parseInt(String(req.query.episode || '1'), 10) || 1;
+    const langCode = String(req.query.lang || 'fr').toLowerCase().slice(0, 2);
+    const title = typeof req.query.title === 'string' && req.query.title.trim() ? req.query.title.trim() : 'PopcornPlay';
+
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=1800');
+
+    if (!imdbDigits) {
+      res.send(buildFallbackWebVtt(langCode, title));
+      return;
+    }
+
+    const osLangMap: Record<string, string> = { fr: 'fre', en: 'eng', es: 'spa' };
+    const osLang = osLangMap[langCode] ?? 'fre';
+    const cacheKey = `subs:${imdbDigits}:${mediaType}:${season}:${episode}:${osLang}`;
+    const hit = cache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now() && typeof hit.data === 'string') {
+      res.send(hit.data);
+      return;
+    }
+
+    try {
+      const osUrl =
+        mediaType === 'tv'
+          ? `https://rest.opensubtitles.org/search/episode-${episode}/imdbid-${imdbDigits}/season-${season}/sublanguageid-${osLang}`
+          : `https://rest.opensubtitles.org/search/imdbid-${imdbDigits}/sublanguageid-${osLang}`;
+      const listRes = await fetch(osUrl, {
+        headers: { 'User-Agent': 'TemporaryUserAgent' },
+        signal: AbortSignal.timeout(3500),
+      });
+      if (listRes.ok) {
+        const listJson = (await listRes.json()) as { SubFormat?: string; SubDownloadLink?: string }[];
+        const picked = Array.isArray(listJson)
+          ? listJson.find((item) => item.SubFormat === 'srt' && item.SubDownloadLink) ??
+            listJson.find((item) => item.SubDownloadLink)
+          : undefined;
+        if (picked?.SubDownloadLink) {
+          const dlRes = await fetch(picked.SubDownloadLink, {
+            headers: { 'User-Agent': 'TemporaryUserAgent' },
+            signal: AbortSignal.timeout(4500),
+          });
+          if (dlRes.ok) {
+            const buf = Buffer.from(await dlRes.arrayBuffer());
+            const rawBuf = picked.SubDownloadLink.endsWith('.gz') ? gunzipSync(buf) : buf;
+            let rawText = new TextDecoder('utf-8', { fatal: false }).decode(rawBuf);
+            if (rawText.includes('\uFFFD')) {
+              rawText = new TextDecoder('windows-1252').decode(rawBuf);
+            }
+            if (rawText.includes('-->')) {
+              const vtt = convertSrtToVtt(rawText);
+              cache.set(cacheKey, { expiresAt: Date.now() + 30 * 60_000, data: vtt });
+              res.send(vtt);
+              return;
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall back cleanly to built-in PopcornPlay WebVTT track
+    }
+
+    res.send(buildFallbackWebVtt(langCode, title));
+  });
+
+  app.get('/api/subtitles/:langFile', (req, res) => {
+    const raw = (req.params.langFile || 'fr.vtt').replace(/\.vtt$/i, '').toLowerCase();
+    const title = typeof req.query.title === 'string' && req.query.title.trim() ? req.query.title.trim() : 'PopcornPlay';
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(buildFallbackWebVtt(raw, title));
+  });
+
+  app.get('/api/sources/resolve', async (req, res) => {
+    const tmdbIdRaw = typeof req.query.tmdbId === 'string' ? Number.parseInt(req.query.tmdbId, 10) : NaN;
+    const tmdbId = Number.isFinite(tmdbIdRaw) && tmdbIdRaw > 0 ? tmdbIdRaw : null;
+    const mediaType = req.query.type === 'tv' ? 'tv' : 'movie';
+    const seasonRaw = typeof req.query.season === 'string' ? Number.parseInt(req.query.season, 10) : 1;
+    const episodeRaw = typeof req.query.episode === 'string' ? Number.parseInt(req.query.episode, 10) : 1;
+    const season = Number.isFinite(seasonRaw) && seasonRaw > 0 ? seasonRaw : 1;
+    const episode = Number.isFinite(episodeRaw) && episodeRaw > 0 ? episodeRaw : 1;
+    const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+    const passedYt = typeof req.query.youtubeKey === 'string' ? req.query.youtubeKey.trim() : '';
+    const rawSample =
+      typeof req.query.sampleStreamUrl === 'string' && req.query.sampleStreamUrl.trim()
+        ? req.query.sampleStreamUrl.trim()
+        : '';
+    const sampleUrl =
+      rawSample && !rawSample.includes('media.w3.org') && !rawSample.includes('gtv-videos-bucket')
+        ? rawSample
+        : SAMPLE_STREAMS[0];
+    const lang = req.query.lang === 'en' ? 'en-US' : 'fr-FR';
+
+    const [imdbId, archiveMp4, tmdbYt] = await Promise.all([
+      tmdbId ? fetchTmdbImdbId(mediaType, tmdbId) : Promise.resolve(null),
+      !tmdbId ? resolveArchiveMp4(title) : Promise.resolve(null),
+      !passedYt && tmdbId ? fetchYoutubeTrailerKey(mediaType, tmdbId, lang) : Promise.resolve(null),
+    ]);
+
+    const cinebySpecId = tmdbId
+      ? mediaType === 'tv'
+        ? `${tmdbId}/${season}/${episode}`
+        : imdbId || String(tmdbId)
+      : null;
+
+    const cinebyHls = cinebySpecId ? await resolveCinebyHls(cinebySpecId) : null;
+
+    const ytKey = passedYt || tmdbYt || '';
+    const fallbackMp4Url = archiveMp4 ?? sampleUrl;
+    const titleParam = title ? `?title=${encodeURIComponent(title)}` : '';
+    const buildSubUrl = (subLang: 'fr' | 'en' | 'es') => {
+      if (!imdbId) return `/api/subtitles/${subLang}.vtt${titleParam}`;
+      const qs = new URLSearchParams({
+        imdbId,
+        type: mediaType,
+        season: String(season),
+        episode: String(episode),
+        lang: subLang,
+        title: title || 'PopcornPlay',
+      });
+      return `/api/subtitles/proxy?${qs.toString()}`;
+    };
+
+    const subtitleTracks = [
+      { lang: 'fr', label: 'Français', src: buildSubUrl('fr') },
+      { lang: 'en', label: 'English', src: buildSubUrl('en') },
+      { lang: 'es', label: 'Español', src: buildSubUrl('es') },
+    ];
+
+    const mp4Qualities = [
+      { label: '1080p', url: fallbackMp4Url },
+      { label: '720p', url: SAMPLE_STREAMS[1] ?? fallbackMp4Url },
+      { label: '480p', url: SAMPLE_STREAMS[5] ?? fallbackMp4Url },
+    ];
+
+    // Fixed Cineby URL format (series use /embed/{tmdbId}/{season}/{episode} without /tv/)
+    const cinebyEmbedUrl =
+      mediaType === 'tv'
+        ? `https://player.cineby.red/embed/${tmdbId}/${season}/${episode}`
+        : `https://player.cineby.red/embed/${encodeURIComponent(imdbId || String(tmdbId))}`;
+
+    // CineFlix FR embed (French UI, French subtitles, PopcornPlay crimson accent, no CineFlix logo/title, postMessage host sync)
+    const cineflixEmbedUrl =
+      mediaType === 'tv'
+        ? `https://cineflix.click/embed/tv/${tmdbId}/${season}/${episode}?lang=fr&audio=fr&sub=fr&logo=0&title=0&color=6C151E&episodes=1&autoskip=1`
+        : `https://cineflix.click/embed/movie/${tmdbId}?lang=fr&audio=fr&sub=fr&logo=0&title=0&color=6C151E&autoskip=1`;
+
+    // Direct Frembed VF / VOSTFR embed (avoids 302/308 redirects)
+    const frembedEmbedUrl =
+      mediaType === 'tv'
+        ? `https://frembed.rest/embed/serie/${tmdbId}?sa=${season}&epi=${episode}`
+        : `https://frembed.rest/embed/movie/${tmdbId}`;
+
+    // Internal VidLink AdBlock + Playback Bridge Proxy
+    const vidlinkProxyUrl =
+      mediaType === 'tv'
+        ? `/vl/tv/${tmdbId}/${season}/${episode}?primaryColor=6C151E&secondaryColor=F5DABF&autoplay=true`
+        : `/vl/movie/${tmdbId}?primaryColor=6C151E&secondaryColor=F5DABF&autoplay=true`;
+
+    type SourceOption = {
+      id: string;
+      label: string;
+      shortLabel: string;
+      sourceType: 'stream_url' | 'embed_url';
+      url: string;
+      hostControl: 'full' | 'youtube' | 'embed';
+      quality: string;
+      note: string;
+      languageCategory: 'fr' | 'en' | 'multi' | 'other';
+      languageLabel: string;
+      qualities?: { label: string; url: string }[];
+      audioLanguages?: { code: string; label: string }[];
+      subtitleTracks?: { lang: string; label: string; src: string }[];
+    };
+
+    // Single unified primary PopcornPlay MP4 player
+    const primaryPopcornSource: SourceOption = cinebyHls
+      ? {
+          id: 'direct',
+          label: 'PopcornPlay MP4 (Lecteur Natif · Contrôle Hôte)',
+          shortLabel: 'PopcornPlay MP4',
+          sourceType: 'stream_url',
+          url: cinebyHls.url,
+          hostControl: 'full',
+          quality: `${cinebyHls.qualities[0]?.label || '1080p'} HD`,
+          note: 'Lecteur natif PopcornPlay · Qualité, sous-titres FR/EN/ES & synchro Hôte sans pub',
+          languageCategory: 'multi',
+          languageLabel: 'Multilingue (Sous-titres FR / EN / ES)',
+          qualities: cinebyHls.qualities,
+          audioLanguages: [
+            { code: 'fr', label: 'Français (VF / ST)' },
+            { code: 'en', label: 'English (VO)' },
+            { code: 'es', label: 'Español' },
+          ],
+          subtitleTracks,
+        }
+      : !tmdbId
+        ? {
+            id: 'direct',
+            label: 'PopcornPlay MP4 (Lecteur Natif · Contrôle Hôte)',
+            shortLabel: 'PopcornPlay MP4',
+            sourceType: 'stream_url',
+            url: fallbackMp4Url,
+            hostControl: 'full',
+            quality: '1080p MP4',
+            note: 'Lecteur HTML5 PopcornPlay · Pistes VTT & Synchro exacte sans pub',
+            languageCategory: 'multi',
+            languageLabel: 'Multilingue (FR / EN / ES)',
+            qualities: mp4Qualities,
+            audioLanguages: [
+              { code: 'fr', label: 'Français (VF)' },
+              { code: 'en', label: 'English (VO)' },
+              { code: 'es', label: 'Español' },
+            ],
+            subtitleTracks,
+          }
+        : {
+            id: 'direct',
+            label: 'PopcornPlay MP4 (Lecteur Principal · Contrôle Hôte)',
+            shortLabel: 'PopcornPlay MP4',
+            sourceType: 'embed_url',
+            url: cineflixEmbedUrl,
+            hostControl: 'full',
+            quality: '1080p / 4K',
+            note: 'Lecteur principal PopcornPlay · Interface FR, sous-titres FR & contrôle Hôte',
+            languageCategory: 'multi',
+            languageLabel: 'Français & Multilingue (25 serveurs)',
+            audioLanguages: [
+              { code: 'fr', label: 'Français (VF / ST)' },
+              { code: 'en', label: 'English (VO)' },
+              { code: 'es', label: 'Español' },
+            ],
+            subtitleTracks,
+          };
+
+    const sources: SourceOption[] = [primaryPopcornSource];
+
+    if (tmdbId) {
+      sources.push(
+        {
+          id: 'frembed',
+          label: 'Frembed VF / VOSTFR (Catalogue Français)',
+          shortLabel: 'Frembed VF',
+          sourceType: 'embed_url',
+          url: frembedEmbedUrl,
+          hostControl: 'embed',
+          quality: '1080p VF',
+          note: 'Serveurs VF & VOSTFR dédiés · Catalogue français complet',
+          languageCategory: 'fr',
+          languageLabel: 'Français (VF / VOSTFR)',
+        },
+        {
+          id: 'cineflix',
+          label: 'CineFlix FR (25 Serveurs · Sous-titres FR)',
+          shortLabel: 'CineFlix FR',
+          sourceType: 'embed_url',
+          url: cineflixEmbedUrl,
+          hostControl: 'full',
+          quality: '1080p / 4K',
+          note: '25 serveurs auto · Menus FR, sous-titres OpenSubtitles FR & synchro Hôte',
+          languageCategory: 'fr',
+          languageLabel: 'Français (Interface & Sous-titres FR)',
+        },
+        {
+          id: 'vidlink',
+          label: 'VidLink Anti-Pub (Proxy PopcornPlay)',
+          shortLabel: 'VidLink FR',
+          sourceType: 'embed_url',
+          url: vidlinkProxyUrl,
+          hostControl: 'full',
+          quality: '1080p HD',
+          note: 'Proxy interne PopcornPlay · Bloqueur de pub & contrôle Hôte intégré',
+          languageCategory: 'fr',
+          languageLabel: 'Français / Multilingue',
+        }
+      );
+
+      // Only expose Cineby when the HLS backend stream was actually verified live (prevents Play button hangs)
+      if (cinebyHls) {
+        sources.push({
+          id: 'cineby',
+          label: 'Cineby / OnlyFlix Player (Vérifié)',
+          shortLabel: 'Cineby HD',
+          sourceType: 'embed_url',
+          url: cinebyEmbedUrl,
+          hostControl: 'embed',
+          quality: '1080p HD',
+          note: 'Lecteur Cineby vérifié disponible pour ce titre',
+          languageCategory: 'multi',
+          languageLabel: 'Multilingue · Cineby',
+        });
+      }
+
+      sources.push(
+        {
+          id: 'vidprime',
+          label: 'VidPrime Multi-Serveurs (International)',
+          shortLabel: 'VidPrime',
+          sourceType: 'embed_url',
+          url:
+            mediaType === 'tv'
+              ? `https://vidprime.top/tv/${tmdbId}/${season}/${episode}`
+              : `https://vidprime.top/movie/${tmdbId}`,
+          hostControl: 'embed',
+          quality: '1080p HD',
+          note: 'Serveurs internationaux haute disponibilité · Sans sandbox ni captcha',
+          languageCategory: 'other',
+          languageLabel: 'Autres langues · Multi',
+        },
+        {
+          id: 'vidsrc',
+          label: 'VidSrc HD (English Original)',
+          shortLabel: 'VidSrc',
+          sourceType: 'embed_url',
+          url:
+            mediaType === 'tv'
+              ? `https://vidsrc.sh/embed/tv/${tmdbId}/${season}/${episode}/`
+              : `https://vidsrc.sh/embed/movie/${tmdbId}/`,
+          hostControl: 'embed',
+          quality: '1080p HD',
+          note: 'Lecteur direct VidSrc · Sans blocage sandbox',
+          languageCategory: 'en',
+          languageLabel: 'English HD',
+        },
+        {
+          id: 'vidfast',
+          label: 'VidFast Pro (English & Multi-Sub)',
+          shortLabel: 'VidFast',
+          sourceType: 'embed_url',
+          url:
+            mediaType === 'tv'
+              ? `https://vidfast.pro/tv/${tmdbId}/${season}/${episode}`
+              : `https://vidfast.pro/movie/${tmdbId}`,
+          hostControl: 'embed',
+          quality: '1080p HD',
+          note: 'Lecteur anglais rapide · Sans blocage sandbox',
+          languageCategory: 'en',
+          languageLabel: 'English · Multi-Sub',
+        }
+      );
+    }
+
+    if (ytKey) {
+      sources.push({
+        id: 'youtube',
+        label: 'YouTube Sync (Contrôle Hôte API)',
+        shortLabel: 'YouTube Sync',
+        sourceType: 'embed_url',
+        url: `https://www.youtube.com/embed/${encodeURIComponent(ytKey)}?autoplay=1&enablejsapi=1&rel=0&playsinline=1`,
+        hostControl: 'youtube',
+        quality: '1080p',
+        note: 'Play/Pause/Timeline pilotés par l’hôte',
+        languageCategory: 'multi',
+        languageLabel: 'Multilingue · Bande-annonce',
+      });
+    }
+
+    res.json({ sources });
+  });
+
+  app.all(['/api/mercury', '/vl/api/mercury', '/api/venus', '/vl/api/venus', '/sacdn', '/vl/sacdn'], (_req, res) => {
+    res.status(200).type('application/javascript').send('/* blocked by PopcornPlay */');
+  });
+
+  app.all('/vl/{*splat}', async (req, res) => {
+    const stripped = req.originalUrl.replace(/^\/vl/, '') || '/';
+    await proxyVidlinkRequest(stripped, req, res);
+  });
+
+  app.all('/api/b/{*splat}', async (req, res) => {
+    await proxyVidlinkRequest(req.originalUrl, req, res);
+  });
+
+  app.all('/api/skip-events', async (req, res) => {
+    await proxyVidlinkRequest(req.originalUrl, req, res);
+  });
+
+  app.all('/_next/{*splat}', async (req, res) => {
+    await proxyVidlinkRequest(req.originalUrl, req, res);
+  });
+
+  app.get('/script.js', async (req, res) => {
+    await proxyVidlinkRequest(req.originalUrl, req, res);
+  });
+
+  app.get('/fu.wasm', async (req, res) => {
+    await proxyVidlinkRequest(req.originalUrl, req, res);
+  });
+
+  return app;
+}

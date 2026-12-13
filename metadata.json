@@ -1,0 +1,5 @@
+{
+  "name": "PopcornPlay",
+  "description": "Profitez de vos films, séries ou animés avec vos proches ou de nouvelles personnes, ensemble et où que vous soyez !",
+  "requestFramePermissions": ["microphone"]
+}

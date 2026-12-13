@@ -1,0 +1,2003 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+  type DocumentData,
+} from 'firebase/firestore';
+import { INITIAL_CATALOG, SAMPLE_STREAMS } from '../data/mockSeed';
+import { type BackgroundThemeId } from '../data/backgrounds';
+import { CHARACTER_PRESETS } from '../data/characters';
+import { getCopy, planCapacity } from '../i18n';
+import { auth, db, googleProvider, handleFirestoreError, isAbortError, OperationType } from '../lib/firebase';
+import type {
+  AudioMode,
+  CatalogItem,
+  ContinueWatchingItem,
+  FriendItem,
+  JoinRequest,
+  LanguageCode,
+  MediaFileItem,
+  MemberRole,
+  PlanTier,
+  PlaybackState,
+  Profile,
+  ResolvedSourceOption,
+  Room,
+  RoomMember,
+  RoomVisibility,
+  SourceProvider,
+  SourceType,
+  StreamingPlatform,
+} from '../types';
+
+export type ActiveTab = 'feed' | 'explore' | 'create' | 'library' | 'settings' | 'profile';
+export type HomeFilter = 'home' | 'series' | 'animations';
+
+export const STREAMING_PLATFORMS: StreamingPlatform[] = [
+  'Netflix',
+  'Prime Video',
+  'Disney+',
+  'Apple TV+',
+  'Max',
+  'Crunchyroll',
+  'Canal+',
+];
+
+export interface ResumePrefs {
+  roomCode: string;
+  audioMode?: AudioMode;
+  videoMuted?: boolean;
+  micEnabled?: boolean;
+  position?: number;
+}
+
+interface CreateRoomInput {
+  title: string;
+  category: string;
+  season: number | null;
+  episode: number | null;
+  visibility: RoomVisibility;
+  capacity: number;
+  sourceType: SourceType;
+  sourceProvider?: SourceProvider;
+  sourceUrl: string;
+  posterUrl?: string | null;
+  customCode?: string;
+  tmdbId?: string | null;
+  tmdbNumericId?: number | null;
+  youtubeKey?: string | null;
+  contentType?: 'movie' | 'tv' | null;
+  initialPosition?: number;
+  initialDuration?: number;
+  micEnabled?: boolean;
+}
+
+interface JoinRoomResult {
+  ok: boolean;
+  reason?: 'not_found' | 'private' | 'full' | 'auth';
+  room?: Room;
+  roomId?: string;
+  hostId?: string;
+}
+
+interface PopcornContextValue {
+  authReady: boolean;
+  authAuthenticated: boolean;
+  authLoading: boolean;
+  authError: string | null;
+  profile: Profile | null;
+  lang: LanguageCode;
+  t: ReturnType<typeof getCopy>;
+  rooms: Room[];
+  catalog: CatalogItem[];
+  watchlistIds: string[];
+  continueWatching: ContinueWatchingItem[];
+  mediaFiles: MediaFileItem[];
+  joinRequests: JoinRequest[];
+  requestedRoomIds: string[];
+  activeTab: ActiveTab;
+  activeRoomCode: string | null;
+  searchQuery: string;
+  homeFilter: HomeFilter;
+  selectedPlatform: 'ALL' | StreamingPlatform;
+  defaultVisibility: RoomVisibility;
+  defaultMicOn: boolean;
+  preferredSource: SourceProvider;
+  backgroundTheme: BackgroundThemeId;
+  customBackgroundUrl: string | null;
+  preferredPlatform: 'ALL' | StreamingPlatform;
+  preferredAudioLang: 'fr' | 'en' | 'es';
+  preferredQuality: '1080p' | '720p' | '480p';
+  autoplayNext: boolean;
+  friends: FriendItem[];
+  pendingResumePrefs: ResumePrefs | null;
+  setActiveTab: (tab: ActiveTab) => void;
+  setSearchQuery: (q: string) => void;
+  setHomeFilter: (f: HomeFilter) => void;
+  setSelectedPlatform: (p: 'ALL' | StreamingPlatform) => void;
+  setDefaultVisibility: (v: RoomVisibility) => void;
+  setDefaultMicOn: (on: boolean) => void;
+  setPreferredSource: (src: SourceProvider) => void;
+  setBackgroundTheme: (theme: BackgroundThemeId) => void;
+  setCustomBackgroundUrl: (url: string | null) => void;
+  setPreferredPlatform: (p: 'ALL' | StreamingPlatform) => void;
+  setPreferredAudioLang: (lang: 'fr' | 'en' | 'es') => void;
+  setPreferredQuality: (q: '1080p' | '720p' | '480p') => void;
+  setAutoplayNext: (next: boolean) => void;
+  addFriend: (username: string, displayName?: string) => FriendItem | null;
+  removeFriend: (id: string) => void;
+  consumeResumePrefs: (roomCode: string) => ResumePrefs | null;
+  resumeWatching: (item: ContinueWatchingItem) => Promise<void>;
+  openRoom: (code: string) => void;
+  exitRoom: () => void;
+  setLang: (lang: LanguageCode) => void;
+  signInWithGoogle: () => Promise<boolean>;
+  clearAuthError: () => void;
+  signOut: () => Promise<void>;
+  updateProfile: (patch: Partial<Pick<Profile, 'display_name' | 'username' | 'country' | 'avatar_url'>>) => void;
+  setPlan: (plan: PlanTier) => void;
+  createRoom: (input: CreateRoomInput) => Promise<Room | null>;
+  joinRoom: (code: string) => Promise<JoinRoomResult>;
+  requestPrivateAccess: (roomId: string, hostId?: string) => Promise<void>;
+  respondJoinRequest: (requestId: string, accept: boolean) => Promise<void>;
+  leaveRoom: (roomId: string) => Promise<void>;
+  endRoom: (roomId: string) => Promise<void>;
+  deleteRoom: (roomId: string) => Promise<void>;
+  clearEndedRooms: () => Promise<void>;
+  removeContinueWatchingItem: (id: string) => Promise<void>;
+  clearContinueWatching: () => Promise<void>;
+  setRoomCapacity: (roomId: string, capacity: number) => Promise<void>;
+  updateRoomSource: (roomId: string, sourceType: SourceType, sourceUrl: string, provider?: SourceProvider) => Promise<void>;
+  updatePlayback: (roomId: string, patch: Partial<PlaybackState>) => Promise<void>;
+  toggleMic: (roomId: string) => Promise<void>;
+  hostMuteMember: (roomId: string, userId: string, muted: boolean) => Promise<void>;
+  hostMuteAll: (roomId: string, muted: boolean) => Promise<void>;
+  toggleCohost: (roomId: string, userId: string) => Promise<void>;
+  kickMember: (roomId: string, userId: string) => Promise<void>;
+  moveSeat: (roomId: string, seatIndex: number) => Promise<void>;
+  toggleWatchlist: (catalogId: string) => Promise<void>;
+  scheduleSequel: (roomId: string, whenLabel: string, offsetMs: number) => Promise<Room | null>;
+  addMediaFile: (file: File) => MediaFileItem;
+  deleteMediaFile: (id: string) => void;
+  updateWatchProgress: (item: Omit<ContinueWatchingItem, 'id' | 'watchedAt'>) => Promise<void>;
+  submitReport: (roomId: string, reason: string) => Promise<void>;
+  searchTmdbCatalog: (query: string, type?: 'all' | 'movie' | 'tv') => Promise<CatalogItem[]>;
+  fetchTmdbDetails: (item: CatalogItem) => Promise<CatalogItem>;
+  resolveWatchSources: (params: {
+    tmdbNumericId?: number | null;
+    contentType?: 'movie' | 'tv' | null;
+    season?: number | null;
+    episode?: number | null;
+    title?: string;
+    category?: string;
+    youtubeKey?: string | null;
+    sampleStreamUrl?: string;
+  }) => Promise<ResolvedSourceOption[]>;
+}
+
+const UI_LANG_KEY = 'popcornplay_ui_lang_v1';
+const USER_PREFS_KEY_PREFIX = 'popcornplay_user_prefs_v1_';
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+interface LocalUserPrefs {
+  backgroundTheme?: BackgroundThemeId;
+  customBackgroundUrl?: string | null;
+  preferredPlatform?: 'ALL' | StreamingPlatform;
+  preferredAudioLang?: 'fr' | 'en' | 'es';
+  preferredQuality?: '1080p' | '720p' | '480p';
+  autoplayNext?: boolean;
+  friends?: FriendItem[];
+}
+
+const DEFAULT_FRIENDS: FriendItem[] = [
+  {
+    id: 'friend-rimuru',
+    username: 'rimuru_slime',
+    displayName: 'Rimuru Tempest',
+    avatarUrl: CHARACTER_PRESETS[0].avatarUrl,
+    characterId: CHARACTER_PRESETS[0].id,
+    status: 'online',
+    addedAt: new Date().toISOString(),
+  },
+  {
+    id: 'friend-pochita',
+    username: 'pochita_cine',
+    displayName: 'Pochita',
+    avatarUrl: CHARACTER_PRESETS[1].avatarUrl,
+    characterId: CHARACTER_PRESETS[1].id,
+    status: 'in_room',
+    roomTitle: 'Soirée Animation',
+    addedAt: new Date().toISOString(),
+  },
+  {
+    id: 'friend-gojo',
+    username: 'satoru_gojo',
+    displayName: 'Satoru Gojo',
+    avatarUrl: CHARACTER_PRESETS[5].avatarUrl,
+    characterId: CHARACTER_PRESETS[5].id,
+    status: 'offline',
+    addedAt: new Date().toISOString(),
+  },
+];
+
+function loadLocalPrefs(uid: string): LocalUserPrefs {
+  try {
+    const raw = localStorage.getItem(`${USER_PREFS_KEY_PREFIX}${uid}`);
+    return raw ? (JSON.parse(raw) as LocalUserPrefs) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalPrefs(uid: string, patch: LocalUserPrefs) {
+  try {
+    const current = loadLocalPrefs(uid);
+    localStorage.setItem(`${USER_PREFS_KEY_PREFIX}${uid}`, JSON.stringify({ ...current, ...patch }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function generateRoomCode(): string {
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+  }
+  return out;
+}
+
+function sanitizeId(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return (cleaned || 'id').slice(0, 128);
+}
+
+function sanitizeUsername(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (cleaned.length >= 2) return cleaned.slice(0, 64);
+  return 'membre_popcorn';
+}
+
+function toIsoString(val: unknown): string {
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (typeof val === 'string' && val.length > 0) return val;
+  return new Date().toISOString();
+}
+
+function mapMemberDoc(d: DocumentData): RoomMember {
+  return {
+    room_id: String(d.roomId ?? ''),
+    user_id: String(d.userId ?? ''),
+    role: (d.role === 'host' || d.role === 'cohost' ? d.role : 'viewer') as MemberRole,
+    status: d.status === 'waiting' || d.status === 'left' || d.status === 'kicked' ? d.status : 'seated',
+    seat_index: typeof d.seatIndex === 'number' ? d.seatIndex : 0,
+    mic_enabled: Boolean(d.micEnabled),
+    mic_muted_by_host: Boolean(d.micMutedByHost),
+    profile: {
+      username: String(d.username ?? 'membre'),
+      display_name: String(d.displayName ?? 'Membre'),
+      avatar_url: typeof d.avatarUrl === 'string' ? d.avatarUrl : null,
+      plan: (['free', 'premium', 'loge', 'creator', 'studio'].includes(String(d.plan))
+        ? d.plan
+        : 'free') as PlanTier,
+    },
+  };
+}
+
+function mapRoomDoc(d: DocumentData, members: RoomMember[]): Room {
+  return {
+    id: String(d.id ?? ''),
+    code: String(d.code ?? '').toUpperCase(),
+    host_id: String(d.hostId ?? ''),
+    host_username: String(d.hostUsername ?? ''),
+    host_display_name: String(d.hostDisplayName ?? ''),
+    title: String(d.title ?? 'Séance PopcornPlay'),
+    category: String(d.category ?? 'Drame'),
+    season: typeof d.season === 'number' ? d.season : null,
+    episode: typeof d.episode === 'number' ? d.episode : null,
+    visibility: d.visibility === 'private' ? 'private' : 'public',
+    status: d.status === 'ended' ? 'ended' : d.status === 'scheduled' ? 'scheduled' : 'live',
+    capacity: typeof d.capacity === 'number' ? d.capacity : 10,
+    source_type:
+      d.sourceType === 'embed_url' || d.sourceType === 'upload' ? d.sourceType : 'stream_url',
+    source_provider: (
+      typeof d.sourceProvider === 'string'
+        ? d.sourceProvider === 'popcorn_hd'
+          ? 'direct'
+          : d.sourceProvider
+        : 'direct'
+    ) as SourceProvider,
+    source_url: String(d.sourceUrl ?? ''),
+    poster_url: typeof d.posterUrl === 'string' ? d.posterUrl : null,
+    tmdb_id: typeof d.tmdbId === 'string' ? d.tmdbId : null,
+    tmdb_numeric_id: typeof d.tmdbNumericId === 'number' ? d.tmdbNumericId : null,
+    youtube_key: typeof d.youtubeKey === 'string' ? d.youtubeKey : null,
+    content_type: d.contentType === 'movie' || d.contentType === 'tv' ? d.contentType : null,
+    playback_state: {
+      status: d.playbackStatus === 'paused' ? 'paused' : 'playing',
+      position: typeof d.playbackPosition === 'number' ? d.playbackPosition : 0,
+      duration: typeof d.playbackDuration === 'number' ? d.playbackDuration : 600,
+      updatedAt: typeof d.playbackUpdatedAt === 'number' ? d.playbackUpdatedAt : Date.now(),
+    },
+    scheduled_at: typeof d.scheduledAt === 'string' ? d.scheduledAt : null,
+    started_at: toIsoString(d.startedAt),
+    created_at: toIsoString(d.createdAt),
+    members,
+  };
+}
+
+function mapContinueDoc(d: DocumentData): ContinueWatchingItem {
+  return {
+    id: String(d.id ?? ''),
+    catalogId: String(d.catalogId ?? ''),
+    tmdbNumericId: typeof d.tmdbNumericId === 'number' ? d.tmdbNumericId : null,
+    youtubeKey: typeof d.youtubeKey === 'string' ? d.youtubeKey : null,
+    roomCode: typeof d.roomCode === 'string' ? d.roomCode : undefined,
+    title: String(d.title ?? ''),
+    contentType: d.contentType === 'tv' ? 'tv' : 'movie',
+    season: typeof d.season === 'number' ? d.season : null,
+    episode: typeof d.episode === 'number' ? d.episode : null,
+    posterUrl: String(d.posterUrl ?? ''),
+    position: typeof d.position === 'number' ? d.position : 0,
+    duration: typeof d.duration === 'number' ? d.duration : 600,
+    progressRatio: typeof d.progressRatio === 'number' ? d.progressRatio : 0,
+    watchedAt: toIsoString(d.watchedAt),
+    completed: Boolean(d.completed),
+    category: typeof d.category === 'string' ? d.category : undefined,
+    visibility: d.visibility === 'private' ? 'private' : 'public',
+    capacity: typeof d.capacity === 'number' ? d.capacity : undefined,
+    sourceType:
+      d.sourceType === 'embed_url' || d.sourceType === 'upload' || d.sourceType === 'stream_url'
+        ? d.sourceType
+        : undefined,
+    sourceProvider: typeof d.sourceProvider === 'string' ? (d.sourceProvider as SourceProvider) : undefined,
+    sourceUrl: typeof d.sourceUrl === 'string' ? d.sourceUrl : undefined,
+    audioMode: d.audioMode === 'users' || d.audioMode === 'none' ? d.audioMode : 'all',
+    videoMuted: typeof d.videoMuted === 'boolean' ? d.videoMuted : false,
+    micEnabled: typeof d.micEnabled === 'boolean' ? d.micEnabled : true,
+  };
+}
+
+const PopcornContext = createContext<PopcornContextValue | null>(null);
+
+export function PopcornProvider({ children }: { children: React.ReactNode }) {
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [lang, setLangState] = useState<LanguageCode>(() => {
+    try {
+      const saved = localStorage.getItem(UI_LANG_KEY);
+      return saved === 'en' ? 'en' : 'fr';
+    } catch {
+      return 'fr';
+    }
+  });
+  const [publicRoomsMap, setPublicRoomsMap] = useState<Record<string, DocumentData>>({});
+  const [hostedRoomsMap, setHostedRoomsMap] = useState<Record<string, DocumentData>>({});
+  const [admittedRoomsMap, setAdmittedRoomsMap] = useState<Record<string, DocumentData>>({});
+  const [membersByRoom, setMembersByRoom] = useState<Record<string, RoomMember[]>>({});
+  const [catalog, setCatalog] = useState<CatalogItem[]>(INITIAL_CATALOG);
+  const [watchlistIds, setWatchlistIds] = useState<string[]>([]);
+  const [continueWatching, setContinueWatching] = useState<ContinueWatchingItem[]>([]);
+  const [mediaFiles, setMediaFiles] = useState<MediaFileItem[]>([]);
+  const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
+  const [requestedRoomIds, setRequestedRoomIds] = useState<string[]>([]);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('feed');
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [homeFilter, setHomeFilter] = useState<HomeFilter>('home');
+  const [selectedPlatform, setSelectedPlatform] = useState<'ALL' | StreamingPlatform>('ALL');
+  const [defaultVisibility, setDefaultVisibilityState] = useState<RoomVisibility>('public');
+  const [defaultMicOn, setDefaultMicOnState] = useState<boolean>(true);
+  const [preferredSource, setPreferredSourceState] = useState<SourceProvider>('direct');
+  const [backgroundTheme, setBackgroundThemeState] = useState<BackgroundThemeId>('lounge');
+  const [customBackgroundUrl, setCustomBackgroundUrlState] = useState<string | null>(null);
+  const [preferredPlatform, setPreferredPlatformState] = useState<'ALL' | StreamingPlatform>('ALL');
+  const [preferredAudioLang, setPreferredAudioLangState] = useState<'fr' | 'en' | 'es'>('fr');
+  const [preferredQuality, setPreferredQualityState] = useState<'1080p' | '720p' | '480p'>('1080p');
+  const [autoplayNext, setAutoplayNextState] = useState<boolean>(true);
+  const [friends, setFriends] = useState<FriendItem[]>(DEFAULT_FRIENDS);
+  const [pendingResumePrefs, setPendingResumePrefs] = useState<ResumePrefs | null>(null);
+
+  const fetchedMemberRoomsRef = useRef<Set<string>>(new Set());
+
+  // Unified spatial glassmorphism theme
+  useEffect(() => {
+    document.documentElement.classList.add('dark');
+  }, []);
+
+  // Fetch live TMDB trending catalog on startup & language change
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/tmdb/catalog?lang=${lang}&type=all`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { items?: CatalogItem[] } | null) => {
+        if (!cancelled && data?.items && data.items.length > 0) {
+          const seenTitles = new Set(data.items.map((x) => x.title.toLowerCase()));
+          const extras = INITIAL_CATALOG.filter((c) => !seenTitles.has(c.title.toLowerCase()));
+          setCatalog([...data.items, ...extras]);
+        }
+      })
+      .catch(() => {
+        // Keep seeded fallback catalog if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang]);
+
+  const hydrateUserState = useCallback((uidVal: string, d: DocumentData) => {
+    const mappedPlan = (
+      ['free', 'premium', 'loge', 'creator', 'studio'].includes(String(d.plan)) ? d.plan : 'free'
+    ) as PlanTier;
+    setProfile({
+      id: String(d.uid ?? uidVal),
+      username: String(d.username ?? 'membre'),
+      display_name: String(d.displayName ?? 'Membre PopcornPlay'),
+      avatar_url: typeof d.avatarUrl === 'string' ? d.avatarUrl : CHARACTER_PRESETS[0].avatarUrl,
+      plan: mappedPlan,
+      country: String(d.country ?? 'CI'),
+      created_at: toIsoString(d.createdAt),
+    });
+    if (d.lang === 'en' || d.lang === 'fr') {
+      setLangState(d.lang);
+      try {
+        localStorage.setItem(UI_LANG_KEY, d.lang);
+      } catch {
+        // ignore
+      }
+    }
+    if (d.defaultVisibility === 'public' || d.defaultVisibility === 'private') {
+      setDefaultVisibilityState(d.defaultVisibility);
+    }
+    if (typeof d.defaultMicOn === 'boolean') {
+      setDefaultMicOnState(d.defaultMicOn);
+    }
+    if (typeof d.preferredSource === 'string') {
+      setPreferredSourceState((d.preferredSource === 'popcorn_hd' ? 'direct' : d.preferredSource) as SourceProvider);
+    }
+    if (Array.isArray(d.watchlistIds)) {
+      setWatchlistIds(d.watchlistIds.filter((x): x is string => typeof x === 'string'));
+    }
+  }, []);
+
+  // 1. Auth readiness gate + ensure Firestore user profile exists synchronously before revealing UI
+  useEffect(() => {
+    let active = true;
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+      setAuthUser(user);
+      if (!user) {
+        setProfile(null);
+        setPublicRoomsMap({});
+        setHostedRoomsMap({});
+        setAdmittedRoomsMap({});
+        setMembersByRoom({});
+        setContinueWatching([]);
+        setJoinRequests([]);
+        setWatchlistIds([]);
+        setRequestedRoomIds([]);
+        setActiveRoomCode(null);
+        fetchedMemberRoomsRef.current.clear();
+        setAuthReady(true);
+        return;
+      }
+
+      const userPath = `users/${user.uid}`;
+      const userRef = doc(db, 'users', user.uid);
+      try {
+        const snap = await getDoc(userRef);
+        if (!active) return;
+        if (!snap.exists()) {
+          const displayName = (
+            user.displayName?.trim() ||
+            user.email?.split('@')[0] ||
+            'Membre PopcornPlay'
+          ).slice(0, 80);
+          const username = sanitizeUsername(user.displayName || user.email?.split('@')[0] || 'membre');
+          const initialUserData = {
+            uid: user.uid,
+            email: (user.email || `${user.uid}@users.popcornplay`).slice(0, 254),
+            username,
+            displayName,
+            avatarUrl: user.photoURL ? user.photoURL.slice(0, 1000) : CHARACTER_PRESETS[0].avatarUrl,
+            plan: 'free',
+            country: 'CI',
+            lang,
+            defaultVisibility: 'public',
+            defaultMicOn: true,
+            preferredSource: 'direct',
+            watchlistIds: [],
+          };
+          await setDoc(userRef, {
+            ...initialUserData,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (!active) return;
+          hydrateUserState(user.uid, initialUserData);
+        } else {
+          hydrateUserState(user.uid, snap.data());
+        }
+      } catch (error) {
+        if (!active || isAbortError(error)) return;
+        try {
+          handleFirestoreError(error, OperationType.WRITE, userPath);
+        } catch (wrapped) {
+          setAuthError(wrapped instanceof Error ? wrapped.message : 'Erreur Firestore');
+        }
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [hydrateUserState]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const uid = authUser?.uid ?? null;
+
+  // 2. Live User Profile & ContinueWatching listeners
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const userPath = `users/${uid}`;
+    const unsubUser = onSnapshot(
+      doc(db, 'users', uid),
+      (snap) => {
+        if (!snap.exists()) return;
+        const d = snap.data();
+        const mappedPlan = (
+          ['free', 'premium', 'loge', 'creator', 'studio'].includes(String(d.plan)) ? d.plan : 'free'
+        ) as PlanTier;
+        setProfile({
+          id: String(d.uid ?? uid),
+          username: String(d.username ?? 'membre'),
+          display_name: String(d.displayName ?? 'Membre PopcornPlay'),
+          avatar_url: typeof d.avatarUrl === 'string' ? d.avatarUrl : CHARACTER_PRESETS[0].avatarUrl,
+          plan: mappedPlan,
+          country: String(d.country ?? 'CI'),
+          created_at: toIsoString(d.createdAt),
+        });
+        if (d.lang === 'en' || d.lang === 'fr') {
+          setLangState(d.lang);
+          try {
+            localStorage.setItem(UI_LANG_KEY, d.lang);
+          } catch {
+            // ignore
+          }
+        }
+        if (d.defaultVisibility === 'public' || d.defaultVisibility === 'private') {
+          setDefaultVisibilityState(d.defaultVisibility);
+        }
+        if (typeof d.defaultMicOn === 'boolean') {
+          setDefaultMicOnState(d.defaultMicOn);
+        }
+        if (typeof d.preferredSource === 'string') {
+          setPreferredSourceState((d.preferredSource === 'popcorn_hd' ? 'direct' : d.preferredSource) as SourceProvider);
+        }
+        if (Array.isArray(d.watchlistIds)) {
+          setWatchlistIds(d.watchlistIds.filter((x): x is string => typeof x === 'string'));
+        }
+      },
+      (error) => {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.GET, userPath);
+      }
+    );
+
+    const cwPath = `users/${uid}/continueWatching`;
+    const unsubCw = onSnapshot(
+      query(collection(db, 'users', uid, 'continueWatching'), limit(20)),
+      (snap) => {
+        const items = snap.docs
+          .map((docSnap) => mapContinueDoc(docSnap.data()))
+          .sort((a, b) => new Date(b.watchedAt).getTime() - new Date(a.watchedAt).getTime());
+        setContinueWatching(items);
+      },
+      (error) => {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, cwPath);
+      }
+    );
+
+    const local = loadLocalPrefs(uid);
+    if (local.backgroundTheme) setBackgroundThemeState(local.backgroundTheme);
+    if (typeof local.customBackgroundUrl === 'string' && local.customBackgroundUrl.trim()) {
+      setCustomBackgroundUrlState(local.customBackgroundUrl.trim());
+    } else {
+      setCustomBackgroundUrlState(null);
+    }
+    if (local.preferredPlatform) {
+      setPreferredPlatformState(local.preferredPlatform);
+      setSelectedPlatform(local.preferredPlatform);
+    }
+    if (local.preferredAudioLang) setPreferredAudioLangState(local.preferredAudioLang);
+    if (local.preferredQuality) setPreferredQualityState(local.preferredQuality);
+    if (typeof local.autoplayNext === 'boolean') setAutoplayNextState(local.autoplayNext);
+    if (Array.isArray(local.friends)) setFriends(local.friends);
+
+    return () => {
+      unsubUser();
+      unsubCw();
+    };
+  }, [authReady, uid]);
+
+  // 3. Live Rooms listeners (public rooms + host's own rooms, strictly bounded and rule-aligned)
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const unsubPublic = onSnapshot(
+      query(collection(db, 'rooms'), where('visibility', '==', 'public'), limit(40)),
+      (snap) => {
+        const next: Record<string, DocumentData> = {};
+        for (const docSnap of snap.docs) {
+          next[docSnap.id] = docSnap.data();
+        }
+        setPublicRoomsMap(next);
+      },
+      (error) => {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'rooms');
+      }
+    );
+
+    const unsubHosted = onSnapshot(
+      query(collection(db, 'rooms'), where('hostId', '==', uid), limit(30)),
+      (snap) => {
+        const next: Record<string, DocumentData> = {};
+        for (const docSnap of snap.docs) {
+          next[docSnap.id] = docSnap.data();
+        }
+        setHostedRoomsMap(next);
+      },
+      (error) => {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'rooms');
+      }
+    );
+
+    return () => {
+      unsubPublic();
+      unsubHosted();
+    };
+  }, [authReady, uid]);
+
+  // Merge room maps and attach members
+  const rawRoomDocs = useMemo(() => {
+    const merged: Record<string, DocumentData> = {
+      ...publicRoomsMap,
+      ...admittedRoomsMap,
+      ...hostedRoomsMap,
+    };
+    return Object.values(merged).sort(
+      (a, b) => new Date(toIsoString(b.createdAt)).getTime() - new Date(toIsoString(a.createdAt)).getTime()
+    );
+  }, [publicRoomsMap, admittedRoomsMap, hostedRoomsMap]);
+
+  const rooms = useMemo<Room[]>(() => {
+    return rawRoomDocs.map((d) => {
+      const id = String(d.id ?? '');
+      return mapRoomDoc(d, membersByRoom[id] ?? []);
+    });
+  }, [rawRoomDocs, membersByRoom]);
+
+  const roomsRef = useRef(rooms);
+  roomsRef.current = rooms;
+
+  // Fetch member snapshots once per newly discovered live room (quota-efficient)
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const liveIds = rawRoomDocs
+      .filter((d) => d.status === 'live')
+      .map((d) => String(d.id ?? ''))
+      .filter((id) => id && !fetchedMemberRoomsRef.current.has(id));
+
+    if (liveIds.length === 0) return;
+
+    liveIds.slice(0, 12).forEach((roomId) => {
+      fetchedMemberRoomsRef.current.add(roomId);
+      const path = `rooms/${roomId}/members`;
+      void getDocs(query(collection(db, 'rooms', roomId, 'members'), limit(25)))
+        .then((snap) => {
+          const list = snap.docs.map((ds) => mapMemberDoc(ds.data()));
+          setMembersByRoom((prev) => ({ ...prev, [roomId]: list }));
+        })
+        .catch(() => {
+          // Ignore if room access revoked concurrently
+        });
+      void path;
+    });
+  }, [authReady, uid, rawRoomDocs]);
+
+  // Live onSnapshot for currently active CinemaRoom document & members subcollection
+  const activeRoomId = useMemo(() => {
+    if (!activeRoomCode) return null;
+    const match = rawRoomDocs.find(
+      (d) => String(d.code ?? '').toUpperCase() === activeRoomCode.toUpperCase()
+    );
+    return match ? String(match.id) : null;
+  }, [activeRoomCode, rawRoomDocs]);
+
+  useEffect(() => {
+    if (!authReady || !uid || !activeRoomId) return;
+    const membersPath = `rooms/${activeRoomId}/members`;
+    const unsubMembers = onSnapshot(
+      query(collection(db, 'rooms', activeRoomId, 'members'), limit(50)),
+      (snap) => {
+        const list = snap.docs.map((ds) => mapMemberDoc(ds.data()));
+        setMembersByRoom((prev) => ({ ...prev, [activeRoomId]: list }));
+      },
+      (error) => {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, membersPath);
+      }
+    );
+
+    const roomPath = `rooms/${activeRoomId}`;
+    const unsubRoom = onSnapshot(
+      doc(db, 'rooms', activeRoomId),
+      (snap) => {
+        if (!snap.exists()) return;
+        const d = snap.data();
+        if (d.visibility === 'private' && d.hostId !== uid) {
+          setAdmittedRoomsMap((prev) => ({ ...prev, [activeRoomId]: d }));
+        }
+      },
+      (error) => {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.GET, roomPath);
+      }
+    );
+
+    return () => {
+      unsubMembers();
+      unsubRoom();
+    };
+  }, [authReady, uid, activeRoomId]);
+
+  // Host Join Requests live listener for user's live private rooms
+  const hostedLivePrivateIds = useMemo(() => {
+    return Object.values(hostedRoomsMap)
+      .filter((d) => d.status === 'live' && d.visibility === 'private')
+      .map((d) => String(d.id ?? ''))
+      .filter(Boolean);
+  }, [hostedRoomsMap]);
+
+  const hostedPrivateKey = hostedLivePrivateIds.join(',');
+
+  useEffect(() => {
+    if (!authReady || !uid || !hostedPrivateKey) {
+      setJoinRequests([]);
+      return;
+    }
+    const ids = hostedPrivateKey.split(',').filter(Boolean);
+    const perRoom: Record<string, JoinRequest[]> = {};
+
+    const syncCombined = () => {
+      setJoinRequests(Object.values(perRoom).flat());
+    };
+
+    const unsubs = ids.map((roomId) => {
+      const jrPath = `rooms/${roomId}/joinRequests`;
+      return onSnapshot(
+        query(collection(db, 'rooms', roomId, 'joinRequests'), where('status', '==', 'pending'), limit(25)),
+        (snap) => {
+          perRoom[roomId] = snap.docs.map((ds) => {
+            const d = ds.data();
+            return {
+              id: `${roomId}__${String(d.userId ?? ds.id)}`,
+              room_id: roomId,
+              user_id: String(d.userId ?? ds.id),
+              username: String(d.username ?? ''),
+              display_name: String(d.displayName ?? ''),
+              message: typeof d.message === 'string' ? d.message : undefined,
+              status: 'pending',
+              created_at: toIsoString(d.createdAt),
+            };
+          });
+          syncCombined();
+        },
+        (error) => {
+          if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, jrPath);
+        }
+      );
+    });
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, uid, hostedPrivateKey]);
+
+  const openRoom = useCallback((code: string) => setActiveRoomCode(code.toUpperCase()), []);
+  const exitRoom = useCallback(() => setActiveRoomCode(null), []);
+
+  const signInWithGoogle = async (): Promise<boolean> => {
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      return true;
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError(
+          lang === 'en' ? 'Sign-in popup was closed before completing.' : 'La fenêtre de connexion a été fermée.'
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          lang === 'en'
+            ? 'Please allow popups for this site to sign in with Google.'
+            : 'Autorisez les pop-ups pour vous connecter avec Google.'
+        );
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Erreur lors de la connexion Google.');
+      }
+      return false;
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const clearAuthError = () => setAuthError(null);
+
+  const signOut = async () => {
+    setActiveRoomCode(null);
+    await firebaseSignOut(auth);
+  };
+
+  const setLang = (nextLang: LanguageCode) => {
+    setLangState(nextLang);
+    try {
+      localStorage.setItem(UI_LANG_KEY, nextLang);
+    } catch {
+      // ignore
+    }
+    if (uid) {
+      void updateDoc(doc(db, 'users', uid), {
+        lang: nextLang,
+        updatedAt: serverTimestamp(),
+      }).catch((e) => {
+        if (!isAbortError(e)) handleFirestoreError(e, OperationType.UPDATE, `users/${uid}`);
+      });
+    }
+  };
+
+  const setDefaultVisibility = (v: RoomVisibility) => {
+    setDefaultVisibilityState(v);
+    if (uid) {
+      void updateDoc(doc(db, 'users', uid), {
+        defaultVisibility: v,
+        updatedAt: serverTimestamp(),
+      }).catch((e) => {
+        if (!isAbortError(e)) handleFirestoreError(e, OperationType.UPDATE, `users/${uid}`);
+      });
+    }
+  };
+
+  const setDefaultMicOn = (on: boolean) => {
+    setDefaultMicOnState(on);
+    if (uid) {
+      void updateDoc(doc(db, 'users', uid), {
+        defaultMicOn: on,
+        updatedAt: serverTimestamp(),
+      }).catch((e) => {
+        if (!isAbortError(e)) handleFirestoreError(e, OperationType.UPDATE, `users/${uid}`);
+      });
+    }
+  };
+
+  const setPreferredSource = (src: SourceProvider) => {
+    setPreferredSourceState(src);
+    if (uid) {
+      void updateDoc(doc(db, 'users', uid), {
+        preferredSource: src.slice(0, 32),
+        updatedAt: serverTimestamp(),
+      }).catch((e) => {
+        if (!isAbortError(e)) handleFirestoreError(e, OperationType.UPDATE, `users/${uid}`);
+      });
+    }
+  };
+
+  const setBackgroundTheme = (theme: BackgroundThemeId) => {
+    setBackgroundThemeState(theme);
+    setCustomBackgroundUrlState(null);
+    if (uid) saveLocalPrefs(uid, { backgroundTheme: theme, customBackgroundUrl: null });
+  };
+
+  const setCustomBackgroundUrl = (url: string | null) => {
+    const cleaned = url ? url.trim().slice(0, 1200) : null;
+    setCustomBackgroundUrlState(cleaned || null);
+    if (uid) saveLocalPrefs(uid, { customBackgroundUrl: cleaned || null });
+  };
+
+  const setPreferredPlatform = (p: 'ALL' | StreamingPlatform) => {
+    setPreferredPlatformState(p);
+    setSelectedPlatform(p);
+    if (uid) saveLocalPrefs(uid, { preferredPlatform: p });
+  };
+
+  const setPreferredAudioLang = (audioLang: 'fr' | 'en' | 'es') => {
+    setPreferredAudioLangState(audioLang);
+    if (uid) saveLocalPrefs(uid, { preferredAudioLang: audioLang });
+  };
+
+  const setPreferredQuality = (q: '1080p' | '720p' | '480p') => {
+    setPreferredQualityState(q);
+    if (uid) saveLocalPrefs(uid, { preferredQuality: q });
+  };
+
+  const setAutoplayNext = (next: boolean) => {
+    setAutoplayNextState(next);
+    if (uid) saveLocalPrefs(uid, { autoplayNext: next });
+  };
+
+  const addFriend = (rawUsername: string, displayName?: string): FriendItem | null => {
+    const cleanUser = sanitizeUsername(rawUsername);
+    if (!cleanUser) return null;
+    const existingFriend = friends.find((f) => f.username.toLowerCase() === cleanUser);
+    if (existingFriend) return existingFriend;
+    const preset =
+      CHARACTER_PRESETS[Math.abs(cleanUser.split('').reduce((a, c) => a + c.charCodeAt(0), 0)) % CHARACTER_PRESETS.length];
+    const item: FriendItem = {
+      id: `friend-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      username: cleanUser,
+      displayName: displayName?.trim() || cleanUser.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
+      avatarUrl: preset.avatarUrl,
+      characterId: preset.id,
+      status: 'online',
+      addedAt: new Date().toISOString(),
+    };
+    const next = [item, ...friends];
+    setFriends(next);
+    if (uid) saveLocalPrefs(uid, { friends: next });
+    return item;
+  };
+
+  const removeFriend = (id: string) => {
+    const next = friends.filter((f) => f.id !== id);
+    setFriends(next);
+    if (uid) saveLocalPrefs(uid, { friends: next });
+  };
+
+  const updateProfile = (patch: Partial<Pick<Profile, 'display_name' | 'username' | 'country' | 'avatar_url'>>) => {
+    if (!uid || !profile) return;
+    const nextDisplay = (patch.display_name ?? profile.display_name).trim().slice(0, 80) || profile.display_name;
+    const nextUser = sanitizeUsername(patch.username ?? profile.username);
+    const nextCountry = (patch.country ?? profile.country).trim().slice(0, 16) || 'CI';
+    const nextAvatar =
+      patch.avatar_url !== undefined
+        ? patch.avatar_url
+          ? patch.avatar_url.slice(0, 1000)
+          : null
+        : profile.avatar_url;
+
+    setProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            display_name: nextDisplay,
+            username: nextUser,
+            country: nextCountry,
+            avatar_url: nextAvatar,
+          }
+        : prev
+    );
+
+    void updateDoc(doc(db, 'users', uid), {
+      displayName: nextDisplay,
+      username: nextUser,
+      country: nextCountry,
+      avatarUrl: nextAvatar,
+      updatedAt: serverTimestamp(),
+    }).catch((e) => {
+      if (!isAbortError(e)) handleFirestoreError(e, OperationType.UPDATE, `users/${uid}`);
+    });
+
+    if (patch.avatar_url !== undefined) {
+      const liveRoomsWithMe = rooms.filter(
+        (r) => r.status !== 'ended' && r.members.some((m) => m.user_id === uid)
+      );
+      for (const r of liveRoomsWithMe) {
+        void updateDoc(doc(db, 'rooms', r.id, 'members', uid), {
+          avatarUrl: nextAvatar,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {
+          // Ignore if room ended concurrently
+        });
+      }
+    }
+  };
+
+  const setPlan = (plan: PlanTier) => {
+    if (!uid) return;
+    void updateDoc(doc(db, 'users', uid), {
+      plan,
+      updatedAt: serverTimestamp(),
+    }).catch((e) => {
+      if (!isAbortError(e)) handleFirestoreError(e, OperationType.UPDATE, `users/${uid}`);
+    });
+  };
+
+  const createRoom = async (input: CreateRoomInput): Promise<Room | null> => {
+    if (!uid || !profile) return null;
+    const code = (
+      input.customCode?.trim().replace(/[^A-Za-z0-9]/g, '').toUpperCase() || generateRoomCode()
+    ).slice(0, 12);
+    const id = sanitizeId(`room-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+    const maxCap = planCapacity(profile.plan);
+    const capacity = Math.round(Math.min(maxCap, Math.max(2, input.capacity)));
+    const sourceProvider =
+      input.sourceProvider ??
+      (input.sourceType === 'embed_url' ? 'youtube' : input.sourceType === 'upload' ? 'upload' : 'direct');
+    const cleanSourceUrl = input.sourceUrl.trim().slice(0, 1000) || SAMPLE_STREAMS.sintelHd;
+    const startedAt = new Date().toISOString();
+    const initialPos = Math.max(0, Math.min(86400, Number(input.initialPosition ?? 0)));
+    const initialDur = Math.max(0, Math.min(86400, Number(input.initialDuration ?? 600)));
+    const playbackUpdatedAt = Date.now();
+    const safeTitle = (input.title.trim() || 'Séance PopcornPlay').slice(0, 180);
+
+    const roomDocPayload = {
+      id,
+      code,
+      hostId: uid,
+      hostUsername: profile.username.slice(0, 64),
+      hostDisplayName: profile.display_name.slice(0, 80),
+      title: safeTitle,
+      category: input.category.slice(0, 48),
+      season: input.season != null && Number.isFinite(input.season) ? Math.max(1, Math.round(input.season)) : null,
+      episode: input.episode != null && Number.isFinite(input.episode) ? Math.max(1, Math.round(input.episode)) : null,
+      visibility: input.visibility,
+      status: 'live' as const,
+      capacity,
+      sourceType: input.sourceType,
+      sourceProvider: sourceProvider.slice(0, 32),
+      sourceUrl: cleanSourceUrl,
+      posterUrl: input.posterUrl ? input.posterUrl.slice(0, 1000) : null,
+      tmdbId: input.tmdbId ? input.tmdbId.slice(0, 64) : null,
+      tmdbNumericId:
+        input.tmdbNumericId != null && Number.isFinite(input.tmdbNumericId)
+          ? Math.round(input.tmdbNumericId)
+          : null,
+      youtubeKey: input.youtubeKey ? input.youtubeKey.slice(0, 64) : null,
+      contentType: input.contentType ?? null,
+      playbackStatus: 'playing' as const,
+      playbackPosition: initialPos,
+      playbackDuration: initialDur,
+      playbackUpdatedAt,
+      scheduledAt: null,
+      startedAt,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      // Atomic batch: Room + Code Lookup Index (existsAfter passes)
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'rooms', id), roomDocPayload);
+      batch.set(doc(db, 'roomCodes', code), {
+        code,
+        roomId: id,
+        hostId: uid,
+        visibility: input.visibility,
+        status: 'live',
+        capacity,
+        title: safeTitle,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      // Seat host in subcollection (parent /rooms/{id} now exists in DB)
+      const hostMemberDoc = {
+        roomId: id,
+        userId: uid,
+        role: 'host' as const,
+        status: 'seated' as const,
+        seatIndex: 0,
+        micEnabled: input.micEnabled ?? defaultMicOn,
+        micMutedByHost: false,
+        username: profile.username.slice(0, 64),
+        displayName: profile.display_name.slice(0, 80),
+        avatarUrl: profile.avatar_url ? profile.avatar_url.slice(0, 1000) : null,
+        plan: profile.plan,
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'rooms', id, 'members', uid), hostMemberDoc);
+
+      const hostMember: RoomMember = {
+        room_id: id,
+        user_id: uid,
+        role: 'host',
+        status: 'seated',
+        seat_index: 0,
+        mic_enabled: input.micEnabled ?? defaultMicOn,
+        mic_muted_by_host: false,
+        profile: {
+          username: profile.username,
+          display_name: profile.display_name,
+          avatar_url: profile.avatar_url,
+          plan: profile.plan,
+        },
+      };
+
+      setHostedRoomsMap((prev) => ({
+        ...prev,
+        [id]: { ...roomDocPayload, createdAt: startedAt, updatedAt: startedAt },
+      }));
+      setMembersByRoom((prev) => ({ ...prev, [id]: [hostMember] }));
+
+      return mapRoomDoc({ ...roomDocPayload, createdAt: startedAt }, [hostMember]);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `rooms/${id}`);
+    }
+  };
+
+  const joinRoom = async (rawInput: string): Promise<JoinRoomResult> => {
+    if (!uid || !profile) return { ok: false, reason: 'auth' };
+    const cleaned = rawInput.trim();
+    const match = cleaned.match(/[?&]room=([A-Za-z0-9]{4,16})|\/c\/([A-Za-z0-9]{4,16})/);
+    const extracted = match ? (match[1] || match[2]) : cleaned;
+    const code = extracted.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (code.length < 4 || code.length > 16) {
+      return { ok: false, reason: 'not_found' };
+    }
+
+    // 1. Resolve code -> roomId via /roomCodes/{code} (works for both public and private rooms)
+    let roomId: string | null = null;
+    let codeMeta: DocumentData | null = null;
+    try {
+      const codeSnap = await getDoc(doc(db, 'roomCodes', code));
+      if (codeSnap.exists()) {
+        codeMeta = codeSnap.data();
+        if (codeMeta.status === 'ended') {
+          return { ok: false, reason: 'not_found' };
+        }
+        roomId = String(codeMeta.roomId);
+      }
+    } catch (error) {
+      if (isAbortError(error)) return { ok: false, reason: 'not_found' };
+      handleFirestoreError(error, OperationType.GET, `roomCodes/${code}`);
+    }
+
+    if (!roomId) {
+      const localFound = rooms.find((r) => r.code.toUpperCase() === code && r.status !== 'ended');
+      if (!localFound) return { ok: false, reason: 'not_found' };
+      roomId = localFound.id;
+    }
+
+    // 2. Attempt to read /rooms/{roomId}
+    let roomData: DocumentData;
+    try {
+      const roomSnap = await getDoc(doc(db, 'rooms', roomId));
+      if (!roomSnap.exists() || roomSnap.data().status === 'ended') {
+        return { ok: false, reason: 'not_found' };
+      }
+      roomData = roomSnap.data();
+    } catch {
+      // Permission denied on private room when user is not yet admitted
+      return {
+        ok: false,
+        reason: 'private',
+        roomId,
+        hostId: codeMeta ? String(codeMeta.hostId ?? '') : undefined,
+      };
+    }
+
+    // 3. Load members & seat user if not already seated
+    let existingMembers: RoomMember[] = [];
+    try {
+      const membersSnap = await getDocs(query(collection(db, 'rooms', roomId, 'members'), limit(50)));
+      existingMembers = membersSnap.docs.map((ds) => mapMemberDoc(ds.data()));
+    } catch (error) {
+      if (isAbortError(error)) return { ok: false, reason: 'not_found' };
+      handleFirestoreError(error, OperationType.LIST, `rooms/${roomId}/members`);
+    }
+    const alreadyIn = existingMembers.some((m) => m.user_id === uid && m.status === 'seated');
+
+    const capacity = typeof roomData.capacity === 'number' ? roomData.capacity : 10;
+
+    if (!alreadyIn) {
+      if (roomData.visibility === 'private' && roomData.hostId !== uid) {
+        return { ok: false, reason: 'private', roomId, hostId: String(roomData.hostId) };
+      }
+      const takenSeats = new Set(
+        existingMembers.filter((m) => m.status === 'seated').map((m) => m.seat_index)
+      );
+      let nextSeat = -1;
+      for (let i = 0; i < capacity; i++) {
+        if (!takenSeats.has(i)) {
+          nextSeat = i;
+          break;
+        }
+      }
+      if (nextSeat === -1) {
+        return { ok: false, reason: 'full' };
+      }
+
+      const role: MemberRole = roomData.hostId === uid ? 'host' : 'viewer';
+      const memberPayload = {
+        roomId,
+        userId: uid,
+        role,
+        status: 'seated' as const,
+        seatIndex: nextSeat,
+        micEnabled: false,
+        micMutedByHost: false,
+        username: profile.username.slice(0, 64),
+        displayName: profile.display_name.slice(0, 80),
+        avatarUrl: profile.avatar_url ? profile.avatar_url.slice(0, 1000) : null,
+        plan: profile.plan,
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'rooms', roomId, 'members', uid), memberPayload);
+      } catch (error) {
+        if (isAbortError(error)) return { ok: false, reason: 'not_found' };
+        handleFirestoreError(error, OperationType.CREATE, `rooms/${roomId}/members/${uid}`);
+      }
+      existingMembers.push(mapMemberDoc(memberPayload));
+    }
+
+    setAdmittedRoomsMap((prev) => ({ ...prev, [roomId!]: roomData }));
+    setMembersByRoom((prev) => ({ ...prev, [roomId!]: existingMembers }));
+    const mappedRoom = mapRoomDoc(roomData, existingMembers);
+    openRoom(mappedRoom.code);
+    return { ok: true, room: mappedRoom };
+  };
+
+  const requestPrivateAccess = async (roomId: string, providedHostId?: string) => {
+    if (!uid || !profile) return;
+    const found = rooms.find((r) => r.id === roomId);
+    const hostId = providedHostId || found?.host_id;
+    if (!hostId) return;
+
+    setRequestedRoomIds((prev) => (prev.includes(roomId) ? prev : [...prev, roomId]));
+    const jrPath = `rooms/${roomId}/joinRequests/${uid}`;
+    try {
+      await setDoc(doc(db, 'rooms', roomId, 'joinRequests', uid), {
+        id: uid,
+        roomId,
+        hostId,
+        userId: uid,
+        username: profile.username.slice(0, 64),
+        displayName: profile.display_name.slice(0, 80),
+        message: null,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.CREATE, jrPath);
+    }
+  };
+
+  const respondJoinRequest = async (requestId: string, accept: boolean) => {
+    if (!uid) return;
+    const req = joinRequests.find((r) => r.id === requestId);
+    if (!req) return;
+
+    try {
+      const batch = writeBatch(db);
+      const jrRef = doc(db, 'rooms', req.room_id, 'joinRequests', req.user_id);
+      batch.update(jrRef, {
+        status: accept ? 'accepted' : 'declined',
+        updatedAt: serverTimestamp(),
+      });
+
+      if (accept) {
+        const room = rooms.find((r) => r.id === req.room_id);
+        const cap = room?.capacity ?? 10;
+        const taken = new Set((room?.members ?? []).map((m) => m.seat_index));
+        let seat = 0;
+        while (taken.has(seat) && seat < cap) seat++;
+        if (seat < cap) {
+          batch.set(doc(db, 'rooms', req.room_id, 'members', req.user_id), {
+            roomId: req.room_id,
+            userId: req.user_id,
+            role: 'viewer',
+            status: 'seated',
+            seatIndex: seat,
+            micEnabled: false,
+            micMutedByHost: false,
+            username: req.username.slice(0, 64),
+            displayName: req.display_name.slice(0, 80),
+            avatarUrl: null,
+            plan: 'free',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      await batch.commit();
+    } catch (error) {
+      if (!isAbortError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, `rooms/${req.room_id}/joinRequests/${req.user_id}`);
+      }
+    }
+  };
+
+  const leaveRoom = async (roomId: string) => {
+    if (uid && roomId) {
+      const room = rooms.find((r) => r.id === roomId);
+      if (room && room.host_id !== uid) {
+        try {
+          await deleteDoc(doc(db, 'rooms', roomId, 'members', uid));
+        } catch {
+          // Ignore if already removed or room deleted
+        }
+      }
+    }
+    exitRoom();
+  };
+
+  const endRoom = async (roomId: string) => {
+    if (!uid) return;
+    const room = rooms.find((r) => r.id === roomId);
+    if (!room || room.status === 'ended') return;
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'rooms', roomId), {
+        status: 'ended',
+        updatedAt: serverTimestamp(),
+      });
+      if (room.code) {
+        batch.update(doc(db, 'roomCodes', room.code), {
+          status: 'ended',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
+    }
+  };
+
+  const deleteRoom = async (roomId: string) => {
+    if (!uid) return;
+    const room = rooms.find((r) => r.id === roomId);
+    if (!room || room.host_id !== uid) return;
+    try {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'rooms', roomId));
+      if (room.code) {
+        batch.delete(doc(db, 'roomCodes', room.code));
+      }
+      await batch.commit();
+      setHostedRoomsMap((prev) => {
+        const copy = { ...prev };
+        delete copy[roomId];
+        return copy;
+      });
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}`);
+    }
+  };
+
+  const clearEndedRooms = async () => {
+    if (!uid) return;
+    const ended = rooms.filter((r) => r.status === 'ended' && r.host_id === uid);
+    if (ended.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      for (const r of ended) {
+        batch.delete(doc(db, 'rooms', r.id));
+        if (r.code) batch.delete(doc(db, 'roomCodes', r.code));
+      }
+      await batch.commit();
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.DELETE, 'rooms');
+    }
+  };
+
+  const removeContinueWatchingItem = async (id: string) => {
+    setContinueWatching((prev) => prev.filter((item) => item.id !== id));
+    if (!uid) return;
+    try {
+      await deleteDoc(doc(db, 'users', uid, 'continueWatching', id));
+    } catch (error) {
+      if (!isAbortError(error)) {
+        handleFirestoreError(error, OperationType.DELETE, `users/${uid}/continueWatching/${id}`);
+      }
+    }
+  };
+
+  const clearContinueWatching = async () => {
+    if (!uid || continueWatching.length === 0) {
+      setContinueWatching([]);
+      return;
+    }
+    try {
+      const batch = writeBatch(db);
+      for (const item of continueWatching) {
+        batch.delete(doc(db, 'users', uid, 'continueWatching', item.id));
+      }
+      await batch.commit();
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.DELETE, `users/${uid}/continueWatching`);
+    }
+  };
+
+  const setRoomCapacity = async (roomId: string, capacity: number) => {
+    if (!uid) return;
+    const room = rooms.find((r) => r.id === roomId);
+    if (!room || room.status === 'ended') return;
+    const nextCap = Math.round(Math.max(2, Math.min(50, capacity)));
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'rooms', roomId), {
+        capacity: nextCap,
+        updatedAt: serverTimestamp(),
+      });
+      if (room.code) {
+        batch.update(doc(db, 'roomCodes', room.code), {
+          capacity: nextCap,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
+    }
+  };
+
+  const updateRoomSource = useCallback(
+    async (
+      roomId: string,
+      sourceType: SourceType,
+      sourceUrl: string,
+      provider?: SourceProvider
+    ) => {
+      if (!uid) return;
+      const room = roomsRef.current.find((r) => r.id === roomId);
+      if (!room || room.status === 'ended') return;
+      const normalizedProvider = provider === 'popcorn_hd' ? 'direct' : provider;
+      try {
+        await updateDoc(doc(db, 'rooms', roomId), {
+          sourceType,
+          sourceProvider: (normalizedProvider ?? room.source_provider ?? 'direct').slice(0, 32),
+          sourceUrl: sourceUrl.trim().slice(0, 1000),
+          playbackStatus: 'playing',
+          playbackUpdatedAt: Date.now(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
+      }
+    },
+    [uid]
+  );
+
+  const updatePlayback = useCallback(
+    async (roomId: string, patch: Partial<PlaybackState>) => {
+      if (!uid) return;
+      const room = roomsRef.current.find((r) => r.id === roomId);
+      if (!room || room.status === 'ended') return;
+      const nextStatus = patch.status ?? room.playback_state.status;
+      const nextPosition = Math.max(0, Math.min(86400, Number(patch.position ?? room.playback_state.position)));
+      const nextDuration = Math.max(0, Math.min(86400, Number(patch.duration ?? room.playback_state.duration)));
+      try {
+        await updateDoc(doc(db, 'rooms', roomId), {
+          playbackStatus: nextStatus,
+          playbackPosition: nextPosition,
+          playbackDuration: nextDuration,
+          playbackUpdatedAt: Date.now(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
+      }
+    },
+    [uid]
+  );
+
+  const toggleMic = async (roomId: string) => {
+    if (!uid) return;
+    const room = rooms.find((r) => r.id === roomId);
+    const me = room?.members.find((m) => m.user_id === uid);
+    if (!room || !me || me.mic_muted_by_host || room.status === 'ended') return;
+    try {
+      await updateDoc(doc(db, 'rooms', roomId, 'members', uid), {
+        micEnabled: !me.mic_enabled,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}/members/${uid}`);
+    }
+  };
+
+  const hostMuteMember = async (roomId: string, userId: string, muted: boolean) => {
+    if (!uid) return;
+    const room = rooms.find((r) => r.id === roomId);
+    const target = room?.members.find((m) => m.user_id === userId);
+    if (!room || !target || room.status === 'ended') return;
+    try {
+      await updateDoc(doc(db, 'rooms', roomId, 'members', userId), {
+        micMutedByHost: muted,
+        micEnabled: muted ? false : target.mic_enabled,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}/members/${userId}`);
+    }
+  };
+
+  const hostMuteAll = async (roomId: string, muted: boolean) => {
+    if (!uid) return;
+    const room = rooms.find((r) => r.id === roomId);
+    if (!room || room.status === 'ended') return;
+    const targets = room.members.filter((m) => m.user_id !== uid);
+    if (targets.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      for (const m of targets) {
+        batch.update(doc(db, 'rooms', roomId, 'members', m.user_id), {
+          micMutedByHost: muted,
+          micEnabled: muted ? false : m.mic_enabled,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}/members`);
+    }
+  };
+
+  const toggleCohost = async (roomId: string, userId: string) => {
+    if (!uid || userId === uid) return;
+    const room = rooms.find((r) => r.id === roomId);
+    const target = room?.members.find((m) => m.user_id === userId);
+    if (!room || !target || target.role === 'host' || room.status === 'ended') return;
+    try {
+      await updateDoc(doc(db, 'rooms', roomId, 'members', userId), {
+        role: target.role === 'cohost' ? 'viewer' : 'cohost',
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}/members/${userId}`);
+    }
+  };
+
+  const kickMember = async (roomId: string, userId: string) => {
+    if (!uid) return;
+    try {
+      await deleteDoc(doc(db, 'rooms', roomId, 'members', userId));
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}/members/${userId}`);
+    }
+  };
+
+  const moveSeat = async (roomId: string, seatIndex: number) => {
+    if (!uid) return;
+    const room = rooms.find((r) => r.id === roomId);
+    if (!room || room.status === 'ended') return;
+    if (seatIndex < 0 || seatIndex >= room.capacity) return;
+    if (room.members.some((m) => m.seat_index === seatIndex)) return;
+    try {
+      await updateDoc(doc(db, 'rooms', roomId, 'members', uid), {
+        seatIndex: Math.round(seatIndex),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}/members/${uid}`);
+    }
+  };
+
+  const toggleWatchlist = async (catalogId: string) => {
+    if (!uid) return;
+    const next = watchlistIds.includes(catalogId)
+      ? watchlistIds.filter((id) => id !== catalogId)
+      : [catalogId, ...watchlistIds].slice(0, 200);
+    setWatchlistIds(next);
+    try {
+      await updateDoc(doc(db, 'users', uid), {
+        watchlistIds: next,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+    }
+  };
+
+  const scheduleSequel = async (
+    roomId: string,
+    _whenLabel: string,
+    offsetMs: number
+  ): Promise<Room | null> => {
+    if (!uid || !profile) return null;
+    const source = rooms.find((r) => r.id === roomId);
+    if (!source) return null;
+    const nextEp = source.episode != null ? source.episode + 1 : null;
+    const id = sanitizeId(`room-seq-${Date.now()}`);
+    const code = generateRoomCode();
+    const scheduledIso = new Date(Date.now() + offsetMs).toISOString();
+    const nextTitle = (nextEp ? source.title : `${source.title} (Suite)`).slice(0, 180);
+
+    const payload = {
+      id,
+      code,
+      hostId: uid,
+      hostUsername: profile.username.slice(0, 64),
+      hostDisplayName: profile.display_name.slice(0, 80),
+      title: nextTitle,
+      category: source.category.slice(0, 48),
+      season: source.season ?? null,
+      episode: nextEp,
+      visibility: source.visibility,
+      status: 'scheduled' as const,
+      capacity: source.capacity,
+      sourceType: source.source_type,
+      sourceProvider: (source.source_provider ?? 'direct').slice(0, 32),
+      sourceUrl: source.source_url.slice(0, 1000),
+      posterUrl: source.poster_url ? source.poster_url.slice(0, 1000) : null,
+      tmdbId: source.tmdb_id ? source.tmdb_id.slice(0, 64) : null,
+      tmdbNumericId: source.tmdb_numeric_id ?? null,
+      youtubeKey: source.youtube_key ?? null,
+      contentType: source.content_type ?? null,
+      playbackStatus: 'paused' as const,
+      playbackPosition: 0,
+      playbackDuration: Math.max(0, Math.min(86400, source.playback_state.duration)),
+      playbackUpdatedAt: Date.now(),
+      scheduledAt: scheduledIso,
+      startedAt: scheduledIso,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'rooms', id), payload);
+      batch.set(doc(db, 'roomCodes', code), {
+        code,
+        roomId: id,
+        hostId: uid,
+        visibility: source.visibility,
+        status: 'scheduled',
+        capacity: source.capacity,
+        title: nextTitle,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return mapRoomDoc({ ...payload, createdAt: new Date().toISOString() }, []);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `rooms/${id}`);
+    }
+  };
+
+  const addMediaFile = (file: File): MediaFileItem => {
+    const item: MediaFileItem = {
+      id: `media-${Date.now()}`,
+      originalName: file.name,
+      sizeBytes: file.size,
+      objectUrl: URL.createObjectURL(file),
+      createdAt: new Date().toISOString(),
+    };
+    setMediaFiles((prev) => [item, ...prev]);
+    return item;
+  };
+
+  const deleteMediaFile = (id: string) => {
+    setMediaFiles((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const consumeResumePrefs = useCallback(
+    (roomCode: string): ResumePrefs | null => {
+      if (!pendingResumePrefs) return null;
+      if (pendingResumePrefs.roomCode.toUpperCase() !== roomCode.toUpperCase()) return null;
+      const snap = pendingResumePrefs;
+      setPendingResumePrefs(null);
+      return snap;
+    },
+    [pendingResumePrefs]
+  );
+
+  const resumeWatching = async (item: ContinueWatchingItem) => {
+    if (!uid || !profile) return;
+    if (item.roomCode) {
+      setPendingResumePrefs({
+        roomCode: item.roomCode,
+        audioMode: item.audioMode,
+        videoMuted: item.videoMuted,
+        micEnabled: item.micEnabled,
+        position: item.position,
+      });
+      const res = await joinRoom(item.roomCode);
+      if (res.ok) return;
+    }
+
+    const catMatch = catalog.find((c) => c.id === item.catalogId);
+    const created = await createRoom({
+      title: item.title,
+      category: item.category ?? catMatch?.category ?? 'Drame',
+      season: item.season,
+      episode: item.episode,
+      visibility: item.visibility ?? defaultVisibility,
+      capacity: item.capacity ?? Math.min(10, planCapacity(profile.plan)),
+      sourceType: item.sourceType ?? 'stream_url',
+      sourceProvider: item.sourceProvider ?? 'direct',
+      sourceUrl: item.sourceUrl ?? catMatch?.sampleStreamUrl ?? catalog[0]?.sampleStreamUrl ?? '',
+      posterUrl: item.posterUrl || catMatch?.posterUrl || null,
+      tmdbId: item.catalogId,
+      tmdbNumericId: item.tmdbNumericId ?? catMatch?.tmdbNumericId ?? null,
+      youtubeKey: item.youtubeKey ?? catMatch?.youtubeKey ?? null,
+      contentType: item.contentType,
+      initialPosition: item.position,
+      initialDuration: item.duration > 0 ? item.duration : 600,
+      micEnabled: item.micEnabled ?? defaultMicOn,
+    });
+    if (created) {
+      setPendingResumePrefs({
+        roomCode: created.code,
+        audioMode: item.audioMode,
+        videoMuted: item.videoMuted,
+        micEnabled: item.micEnabled,
+        position: item.position,
+      });
+      openRoom(created.code);
+    }
+  };
+
+  const updateWatchProgress = useCallback(
+    async (item: Omit<ContinueWatchingItem, 'id' | 'watchedAt'>) => {
+      if (!uid) return;
+      const docId = sanitizeId(`${item.catalogId}_${item.episode ?? 0}`);
+      const watchedAt = new Date().toISOString();
+      try {
+        await setDoc(doc(db, 'users', uid, 'continueWatching', docId), {
+          id: docId,
+          userId: uid,
+          catalogId: item.catalogId.slice(0, 128),
+          roomCode: item.roomCode ? item.roomCode.slice(0, 16) : null,
+          title: item.title.slice(0, 180),
+          contentType: item.contentType,
+          season: item.season != null ? Math.max(1, Math.round(item.season)) : null,
+          episode: item.episode != null ? Math.max(1, Math.round(item.episode)) : null,
+          posterUrl: (item.posterUrl || '').slice(0, 1000),
+          position: Math.max(0, Math.min(86400, Number(item.position))),
+          duration: Math.max(0, Math.min(86400, Number(item.duration))),
+          progressRatio: Math.max(0, Math.min(1, Number(item.progressRatio))),
+          completed: Boolean(item.completed),
+          category: item.category ? item.category.slice(0, 48) : null,
+          visibility: item.visibility ?? null,
+          capacity: item.capacity != null ? Math.max(2, Math.min(50, Math.round(item.capacity))) : null,
+          sourceType: item.sourceType ?? null,
+          sourceProvider: item.sourceProvider ? item.sourceProvider.slice(0, 32) : null,
+          sourceUrl: item.sourceUrl ? item.sourceUrl.slice(0, 1000) : null,
+          audioMode: item.audioMode ?? null,
+          videoMuted: typeof item.videoMuted === 'boolean' ? item.videoMuted : null,
+          micEnabled: typeof item.micEnabled === 'boolean' ? item.micEnabled : null,
+          tmdbNumericId:
+            item.tmdbNumericId != null && Number.isFinite(item.tmdbNumericId)
+              ? Math.round(item.tmdbNumericId)
+              : null,
+          youtubeKey: item.youtubeKey ? item.youtubeKey.slice(0, 64) : null,
+          watchedAt,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        if (!isAbortError(error)) {
+          handleFirestoreError(error, OperationType.WRITE, `users/${uid}/continueWatching/${docId}`);
+        }
+      }
+    },
+    [uid]
+  );
+
+  const submitReport = async (roomId: string, reason: string) => {
+    if (!uid) return;
+    const reportId = sanitizeId(`rep-${Date.now()}-${uid.slice(0, 8)}`);
+    try {
+      await setDoc(doc(db, 'reports', reportId), {
+        id: reportId,
+        roomId: sanitizeId(roomId),
+        reporterId: uid,
+        reason: reason.trim().slice(0, 240) || 'Autre',
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.CREATE, `reports/${reportId}`);
+    }
+  };
+
+  const searchTmdbCatalog = useCallback(
+    async (queryStr: string, type: 'all' | 'movie' | 'tv' = 'all'): Promise<CatalogItem[]> => {
+      try {
+        const res = await fetch(
+          `/api/tmdb/catalog?lang=${lang}&type=${type}&q=${encodeURIComponent(queryStr.trim())}`
+        );
+        if (!res.ok) return [];
+        const data = (await res.json()) as { items?: CatalogItem[] };
+        return data.items ?? [];
+      } catch {
+        return [];
+      }
+    },
+    [lang]
+  );
+
+  const fetchTmdbDetails = useCallback(
+    async (item: CatalogItem): Promise<CatalogItem> => {
+      if (!item.tmdbNumericId) return item;
+      try {
+        const res = await fetch(`/api/tmdb/details/${item.contentType}/${item.tmdbNumericId}?lang=${lang}`);
+        if (!res.ok) return item;
+        const patch = (await res.json()) as Partial<CatalogItem>;
+        const mergedGenres = Array.from(
+          new Set([...(item.genres ?? []), ...(patch.genres ?? [])])
+        );
+        return {
+          ...item,
+          runtimeMinutes: patch.runtimeMinutes ?? item.runtimeMinutes,
+          seasonsCount: patch.seasonsCount ?? item.seasonsCount,
+          director: patch.director ?? item.director,
+          writers: patch.writers && patch.writers.length > 0 ? patch.writers : item.writers,
+          cast: patch.cast && patch.cast.length > 0 ? patch.cast : item.cast,
+          youtubeKey: patch.youtubeKey ?? item.youtubeKey ?? null,
+          category: item.category || patch.category || 'Action',
+          genres: mergedGenres.length > 0 ? mergedGenres : undefined,
+          genreIds: patch.genreIds && patch.genreIds.length > 0 ? patch.genreIds : item.genreIds,
+          originalLanguage: patch.originalLanguage ?? item.originalLanguage,
+          adult: patch.adult ?? item.adult,
+          similarItems:
+            patch.similarItems && patch.similarItems.length > 0
+              ? patch.similarItems
+              : item.similarItems,
+        };
+      } catch {
+        return item;
+      }
+    },
+    [lang]
+  );
+
+  const resolveWatchSources = useCallback(
+    async (params: {
+      tmdbNumericId?: number | null;
+      contentType?: 'movie' | 'tv' | null;
+      season?: number | null;
+      episode?: number | null;
+      title?: string;
+      category?: string;
+      youtubeKey?: string | null;
+      sampleStreamUrl?: string;
+    }): Promise<ResolvedSourceOption[]> => {
+      try {
+        const qs = new URLSearchParams();
+        if (params.tmdbNumericId) qs.set('tmdbId', String(params.tmdbNumericId));
+        if (params.contentType) qs.set('type', params.contentType);
+        if (params.season) qs.set('season', String(params.season));
+        if (params.episode) qs.set('episode', String(params.episode));
+        if (params.title) qs.set('title', params.title);
+        if (params.category) qs.set('category', params.category);
+        if (params.youtubeKey) qs.set('youtubeKey', params.youtubeKey);
+        if (params.sampleStreamUrl) qs.set('sampleStreamUrl', params.sampleStreamUrl);
+        qs.set('lang', lang);
+
+        const res = await fetch(`/api/sources/resolve?${qs.toString()}`);
+        if (!res.ok) return [];
+        const json = (await res.json()) as { sources?: ResolvedSourceOption[] };
+        return json.sources ?? [];
+      } catch {
+        return [];
+      }
+    },
+    [lang]
+  );
+
+  return (
+    <PopcornContext.Provider
+      value={{
+        authReady,
+        authAuthenticated: Boolean(authUser),
+        authLoading,
+        authError,
+        profile,
+        lang,
+        t: getCopy(lang),
+        rooms,
+        catalog,
+        watchlistIds,
+        continueWatching,
+        mediaFiles,
+        joinRequests,
+        requestedRoomIds,
+        activeTab,
+        activeRoomCode,
+        searchQuery,
+        homeFilter,
+        selectedPlatform,
+        defaultVisibility,
+        defaultMicOn,
+        preferredSource,
+        backgroundTheme,
+        customBackgroundUrl,
+        preferredPlatform,
+        preferredAudioLang,
+        preferredQuality,
+        autoplayNext,
+        friends,
+        pendingResumePrefs,
+        setActiveTab,
+        setSearchQuery,
+        setHomeFilter,
+        setSelectedPlatform,
+        setDefaultVisibility,
+        setDefaultMicOn,
+        setPreferredSource,
+        setBackgroundTheme,
+        setCustomBackgroundUrl,
+        setPreferredPlatform,
+        setPreferredAudioLang,
+        setPreferredQuality,
+        setAutoplayNext,
+        addFriend,
+        removeFriend,
+        consumeResumePrefs,
+        resumeWatching,
+        openRoom,
+        exitRoom,
+        setLang,
+        signInWithGoogle,
+        clearAuthError,
+        signOut,
+        updateProfile,
+        setPlan,
+        createRoom,
+        joinRoom,
+        requestPrivateAccess,
+        respondJoinRequest,
+        leaveRoom,
+        endRoom,
+        deleteRoom,
+        clearEndedRooms,
+        removeContinueWatchingItem,
+        clearContinueWatching,
+        setRoomCapacity,
+        updateRoomSource,
+        updatePlayback,
+        toggleMic,
+        hostMuteMember,
+        hostMuteAll,
+        toggleCohost,
+        kickMember,
+        moveSeat,
+        toggleWatchlist,
+        scheduleSequel,
+        addMediaFile,
+        deleteMediaFile,
+        updateWatchProgress,
+        submitReport,
+        searchTmdbCatalog,
+        fetchTmdbDetails,
+        resolveWatchSources,
+      }}
+    >
+      {children}
+    </PopcornContext.Provider>
+  );
+}
+
+export function usePopcorn() {
+  const ctx = useContext(PopcornContext);
+  if (!ctx) throw new Error('usePopcorn must be used within PopcornProvider');
+  return ctx;
+}
+
+export type { AudioMode };

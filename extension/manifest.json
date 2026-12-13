@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Hive Cinema",
+  "version": "0.1.0",
+  "description": "Synchronise la vidéo d'un site de streaming avec votre salle Hive Cinema : lecture, pause et position suivent l'hôte.",
+  "icons": {
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "permissions": [
+    "scripting",
+    "tabs",
+    "storage",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://hivecinema.vercel.app/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "hive.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

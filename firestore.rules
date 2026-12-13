@@ -1,0 +1,518 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Global Safety Net: Default Deny
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Primitive Helpers (Zero-Trust, No Claims Trust)
+    // ===============================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 16 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalIntRange(data, key, minVal, maxVal) {
+      return data[key] == null || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isRoomHost(roomId) {
+      return exists(/databases/$(database)/documents/rooms/$(roomId))
+        && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid;
+    }
+
+    function isRoomMember(roomId) {
+      return exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+    }
+
+    function isRoomHostOrCohost(roomId) {
+      return isRoomHost(roomId) || (
+        isRoomMember(roomId)
+        && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid)).data.role in ['host', 'cohost']
+      );
+    }
+
+    // ===============================================================
+    // Validation Blueprints (Called on Both Create and Update)
+    // ===============================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'username', 'displayName', 'avatarUrl',
+          'plan', 'country', 'lang', 'defaultVisibility', 'defaultMicOn',
+          'preferredSource', 'watchlistIds', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'username', 'displayName', 'avatarUrl',
+          'plan', 'country', 'lang', 'defaultVisibility', 'defaultMicOn',
+          'preferredSource', 'watchlistIds', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 64
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isOptionalString(data, 'avatarUrl', 1000)
+        && data.plan in ['free', 'premium', 'loge', 'creator', 'studio']
+        && data.country is string && data.country.size() >= 2 && data.country.size() <= 16
+        && data.lang in ['fr', 'en']
+        && data.defaultVisibility in ['public', 'private']
+        && data.defaultMicOn is bool
+        && data.preferredSource is string && data.preferredSource.size() >= 1 && data.preferredSource.size() <= 32
+        && data.watchlistIds is list && data.watchlistIds.size() <= 200
+        && (data.watchlistIds.size() == 0 || (data.watchlistIds[0] is string && data.watchlistIds[0].size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContinueWatching(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'catalogId', 'roomCode', 'title', 'contentType',
+          'season', 'episode', 'posterUrl', 'position', 'duration', 'progressRatio',
+          'completed', 'category', 'visibility', 'capacity', 'sourceType',
+          'sourceProvider', 'sourceUrl', 'audioMode', 'videoMuted', 'micEnabled',
+          'tmdbNumericId', 'youtubeKey', 'watchedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'catalogId', 'roomCode', 'title', 'contentType',
+          'season', 'episode', 'posterUrl', 'position', 'duration', 'progressRatio',
+          'completed', 'category', 'visibility', 'capacity', 'sourceType',
+          'sourceProvider', 'sourceUrl', 'audioMode', 'videoMuted', 'micEnabled',
+          'tmdbNumericId', 'youtubeKey', 'watchedAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.catalogId is string && data.catalogId.size() >= 1 && data.catalogId.size() <= 128
+        && isOptionalString(data, 'roomCode', 16)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.contentType in ['movie', 'tv']
+        && isOptionalIntRange(data, 'season', 1, 200)
+        && isOptionalIntRange(data, 'episode', 1, 5000)
+        && data.posterUrl is string && data.posterUrl.size() <= 1000
+        && data.position is number && data.position >= 0 && data.position <= 86400
+        && data.duration is number && data.duration >= 0 && data.duration <= 86400
+        && data.progressRatio is number && data.progressRatio >= 0 && data.progressRatio <= 1
+        && data.completed is bool
+        && isOptionalString(data, 'category', 48)
+        && (data.visibility == null || data.visibility in ['public', 'private'])
+        && isOptionalIntRange(data, 'capacity', 2, 50)
+        && (data.sourceType == null || data.sourceType in ['upload', 'stream_url', 'embed_url'])
+        && isOptionalString(data, 'sourceProvider', 32)
+        && isOptionalString(data, 'sourceUrl', 1000)
+        && (data.audioMode == null || data.audioMode in ['all', 'users', 'none'])
+        && (data.videoMuted == null || data.videoMuted is bool)
+        && (data.micEnabled == null || data.micEnabled is bool)
+        && isOptionalIntRange(data, 'tmdbNumericId', 1, 999999999)
+        && isOptionalString(data, 'youtubeKey', 64)
+        && data.watchedAt is string && data.watchedAt.size() <= 64
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'hostId', 'hostUsername', 'hostDisplayName',
+          'title', 'category', 'season', 'episode', 'visibility', 'status',
+          'capacity', 'sourceType', 'sourceProvider', 'sourceUrl', 'posterUrl',
+          'tmdbId', 'tmdbNumericId', 'youtubeKey', 'contentType',
+          'playbackStatus', 'playbackPosition', 'playbackDuration', 'playbackUpdatedAt',
+          'scheduledAt', 'startedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'code', 'hostId', 'hostUsername', 'hostDisplayName',
+          'title', 'category', 'season', 'episode', 'visibility', 'status',
+          'capacity', 'sourceType', 'sourceProvider', 'sourceUrl', 'posterUrl',
+          'tmdbId', 'tmdbNumericId', 'youtubeKey', 'contentType',
+          'playbackStatus', 'playbackPosition', 'playbackDuration', 'playbackUpdatedAt',
+          'scheduledAt', 'startedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidCode(data.code)
+        && isValidId(data.hostId)
+        && data.hostUsername is string && data.hostUsername.size() >= 1 && data.hostUsername.size() <= 64
+        && data.hostDisplayName is string && data.hostDisplayName.size() >= 1 && data.hostDisplayName.size() <= 80
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 48
+        && isOptionalIntRange(data, 'season', 1, 200)
+        && isOptionalIntRange(data, 'episode', 1, 5000)
+        && data.visibility in ['public', 'private']
+        && data.status in ['scheduled', 'live', 'ended']
+        && data.capacity is int && data.capacity >= 2 && data.capacity <= 50
+        && data.sourceType in ['upload', 'stream_url', 'embed_url']
+        && data.sourceProvider is string && data.sourceProvider.size() >= 1 && data.sourceProvider.size() <= 32
+        && data.sourceUrl is string && data.sourceUrl.size() >= 1 && data.sourceUrl.size() <= 1000
+        && isOptionalString(data, 'posterUrl', 1000)
+        && isOptionalString(data, 'tmdbId', 64)
+        && isOptionalIntRange(data, 'tmdbNumericId', 1, 999999999)
+        && isOptionalString(data, 'youtubeKey', 64)
+        && (data.contentType == null || data.contentType in ['movie', 'tv'])
+        && data.playbackStatus in ['playing', 'paused']
+        && data.playbackPosition is number && data.playbackPosition >= 0 && data.playbackPosition <= 86400
+        && data.playbackDuration is number && data.playbackDuration >= 0 && data.playbackDuration <= 86400
+        && data.playbackUpdatedAt is number && data.playbackUpdatedAt >= 0
+        && isOptionalString(data, 'scheduledAt', 64)
+        && data.startedAt is string && data.startedAt.size() >= 1 && data.startedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomCodeLookup(data) {
+      return data.keys().hasAll([
+          'code', 'roomId', 'hostId', 'visibility', 'status', 'capacity', 'title', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'roomId', 'hostId', 'visibility', 'status', 'capacity', 'title', 'createdAt', 'updatedAt'
+        ])
+        && isValidCode(data.code)
+        && isValidId(data.roomId)
+        && isValidId(data.hostId)
+        && data.visibility in ['public', 'private']
+        && data.status in ['scheduled', 'live', 'ended']
+        && data.capacity is int && data.capacity >= 2 && data.capacity <= 50
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomMember(data) {
+      return data.keys().hasAll([
+          'roomId', 'userId', 'role', 'status', 'seatIndex',
+          'micEnabled', 'micMutedByHost', 'username', 'displayName', 'avatarUrl', 'plan', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'userId', 'role', 'status', 'seatIndex',
+          'micEnabled', 'micMutedByHost', 'username', 'displayName', 'avatarUrl', 'plan', 'updatedAt'
+        ])
+        && isValidId(data.roomId)
+        && isValidId(data.userId)
+        && data.role in ['host', 'cohost', 'viewer']
+        && data.status in ['seated', 'waiting', 'left', 'kicked']
+        && data.seatIndex is int && data.seatIndex >= 0 && data.seatIndex < 50
+        && data.micEnabled is bool
+        && data.micMutedByHost is bool
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 64
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isOptionalString(data, 'avatarUrl', 1000)
+        && data.plan in ['free', 'premium', 'loge', 'creator', 'studio']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJoinRequest(data) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'hostId', 'userId', 'username', 'displayName', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'hostId', 'userId', 'username', 'displayName', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && isValidId(data.hostId)
+        && isValidId(data.userId)
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 64
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isOptionalString(data, 'message', 240)
+        && data.status in ['pending', 'accepted', 'declined']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidModerationReport(data) {
+      return data.keys().hasAll(['id', 'roomId', 'reporterId', 'reason', 'createdAt'])
+        && data.keys().hasOnly(['id', 'roomId', 'reporterId', 'reason', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && isValidId(data.reporterId)
+        && data.reporterId == request.auth.uid
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240
+        && data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Private User Profile (Owner-Only PII Isolation)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'avatarUrl', 'country', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lang', 'defaultVisibility', 'defaultMicOn', 'preferredSource', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['watchlistIds', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      // 2. User Continue Watching History (Owner-Only)
+      match /continueWatching/{itemId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(itemId);
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidContinueWatching(incoming())
+          && incoming().id == itemId
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidContinueWatching(incoming())
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(itemId);
+      }
+    }
+
+    // 3. Synchronized Cinema Rooms
+    match /rooms/{roomId} {
+      allow get: if isVerified()
+        && isValidId(roomId)
+        && (existing().visibility == 'public' || existing().hostId == request.auth.uid || isRoomMember(roomId));
+      allow list: if isVerified()
+        && (existing().visibility == 'public' || existing().hostId == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(roomId)
+        && isValidRoom(incoming())
+        && incoming().id == roomId
+        && incoming().hostId == request.auth.uid
+        && incoming().status in ['live', 'scheduled']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(roomId)
+        && isValidRoom(incoming())
+        && existing().status != 'ended'
+        && incoming().status in ['live', 'ended']
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().hostId == existing().hostId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'playbackStatus', 'playbackPosition', 'playbackDuration', 'playbackUpdatedAt', 'updatedAt'
+          ])) ||
+          (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'sourceType', 'sourceProvider', 'sourceUrl', 'playbackStatus', 'playbackUpdatedAt', 'updatedAt'
+          ])) ||
+          (existing().hostId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'capacity', 'title', 'visibility', 'updatedAt'
+          ]))
+        );
+      allow delete: if isVerified() && isValidId(roomId) && existing().hostId == request.auth.uid;
+
+      // 4. Room Participants Subcollection (Master Gate to /rooms/{roomId})
+      match /members/{memberUid} {
+        allow get: if isVerified()
+          && isValidId(roomId)
+          && isValidId(memberUid)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && (
+            get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility == 'public'
+            || get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
+            || isRoomMember(roomId)
+          );
+        allow list: if isVerified()
+          && isValidId(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && (
+            get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility == 'public'
+            || get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
+            || isRoomMember(roomId)
+          );
+        allow create: if isVerified()
+          && isValidId(roomId)
+          && isValidId(memberUid)
+          && isValidRoomMember(incoming())
+          && incoming().roomId == roomId
+          && incoming().userId == memberUid
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.status != 'ended'
+          && incoming().seatIndex < get(/databases/$(database)/documents/rooms/$(roomId)).data.capacity
+          && (
+            // Host joining own room as host
+            (
+              memberUid == request.auth.uid
+              && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
+              && incoming().role == 'host'
+            ) ||
+            // Viewer joining public room
+            (
+              memberUid == request.auth.uid
+              && get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility == 'public'
+              && incoming().role == 'viewer'
+              && incoming().micMutedByHost == false
+            ) ||
+            // Host admitting an approved requester into private room
+            (
+              get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
+              && incoming().role == 'viewer'
+              && incoming().micMutedByHost == false
+              && exists(/databases/$(database)/documents/rooms/$(roomId)/joinRequests/$(memberUid))
+            )
+          );
+        allow update: if isVerified()
+          && isValidId(roomId)
+          && isValidId(memberUid)
+          && isValidRoomMember(incoming())
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.status != 'ended'
+          && incoming().roomId == existing().roomId
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time
+          && incoming().seatIndex < get(/databases/$(database)/documents/rooms/$(roomId)).data.capacity
+          && (
+            // Participant updating own seat, mic, or character avatar (blocked if host muted them)
+            (
+              memberUid == request.auth.uid
+              && incoming().role == existing().role
+              && incoming().micMutedByHost == existing().micMutedByHost
+              && (!existing().micMutedByHost || incoming().micEnabled == false)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['seatIndex', 'micEnabled', 'avatarUrl', 'updatedAt'])
+            ) ||
+            // Host/cohost muting a participant
+            (
+              isRoomHostOrCohost(roomId)
+              && incoming().role == existing().role
+              && (!incoming().micMutedByHost || incoming().micEnabled == false)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['micMutedByHost', 'micEnabled', 'updatedAt'])
+            ) ||
+            // Room owner promoting/demoting cohost (cannot demote self)
+            (
+              get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
+              && memberUid != request.auth.uid
+              && incoming().role in ['viewer', 'cohost']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerified()
+          && isValidId(roomId)
+          && isValidId(memberUid)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && (
+            (memberUid == request.auth.uid && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId != request.auth.uid)
+            || get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
+          );
+      }
+
+      // 5. Private Room Join Requests
+      match /joinRequests/{requesterUid} {
+        allow get: if isVerified()
+          && isValidId(roomId)
+          && isValidId(requesterUid)
+          && (requesterUid == request.auth.uid || isRoomHost(roomId));
+        allow list: if isVerified()
+          && isValidId(roomId)
+          && isRoomHost(roomId);
+        allow create: if isVerified()
+          && isValidId(roomId)
+          && isValidId(requesterUid)
+          && requesterUid == request.auth.uid
+          && isValidJoinRequest(incoming())
+          && incoming().id == requesterUid
+          && incoming().roomId == roomId
+          && incoming().userId == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && incoming().hostId == get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId;
+        allow update: if isVerified()
+          && isValidId(roomId)
+          && isValidId(requesterUid)
+          && isValidJoinRequest(incoming())
+          && isRoomHost(roomId)
+          && existing().status == 'pending'
+          && incoming().status in ['accepted', 'declined']
+          && incoming().id == existing().id
+          && incoming().roomId == existing().roomId
+          && incoming().hostId == existing().hostId
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if isVerified()
+          && isValidId(roomId)
+          && isValidId(requesterUid)
+          && (requesterUid == request.auth.uid || isRoomHost(roomId));
+      }
+    }
+
+    // 6. Code-to-Room Lookup Index (Get-only, no listing)
+    match /roomCodes/{code} {
+      allow get: if isVerified() && isValidCode(code);
+      allow create: if isVerified()
+        && isValidCode(code)
+        && isValidRoomCodeLookup(incoming())
+        && incoming().code == code
+        && incoming().hostId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/rooms/$(incoming().roomId));
+      allow update: if isVerified()
+        && isValidCode(code)
+        && isValidRoomCodeLookup(incoming())
+        && existing().hostId == request.auth.uid
+        && incoming().code == existing().code
+        && incoming().roomId == existing().roomId
+        && incoming().hostId == existing().hostId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'capacity', 'visibility', 'title', 'updatedAt']);
+      allow delete: if isVerified() && isValidCode(code) && existing().hostId == request.auth.uid;
+    }
+
+    // 7. Moderation Reports (Write-Only)
+    match /reports/{reportId} {
+      allow create: if isVerified()
+        && isValidId(reportId)
+        && isValidModerationReport(incoming())
+        && incoming().id == reportId
+        && incoming().createdAt == request.time;
+    }
+  }
+}
