@@ -1,12 +1,12 @@
 {
-  "projectId": "gen-lang-client-0699701375",
-  "appId": "1:923727835490:web:54f0b8550e0aae87bf7c3b",
-  "apiKey": "AIzaSyAFNMRX368_hBp-jGl9iQiVtkRCo7Zj8BE",
-  "authDomain": "gen-lang-client-0699701375.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-hivecinema-cb3c21ae-5af7-421a-9f22-0f620cf6aa9f",
-  "storageBucket": "gen-lang-client-0699701375.firebasestorage.app",
-  "messagingSenderId": "923727835490",
-  "measurementId": "",
-  "oAuthClientId": "923727835490-b2khdr4molm2vos28q90jqs2bl074rea.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  
+  "projectId": "hive-cinema",
+  "appId": "1:200729457759:web:e392c578be5ff347b597ea",
+  "apiKey": "AIzaSyA3qaSQnGiNkGnGHe5wOFFy5bHovyeb81Y",
+  "authDomain": "hive-cinema.firebaseapp.com",
+  "storageBucket": "hive-cinema.firebasestorage.app",
+  "messagingSenderId": "200729457759",
+  "measurementId": "G-376QZVS1EN",
+  "firestoreDatabaseId": "ai-studio-hivecinema-cb3c21ae-5af7-421a-9f22-0f620cf6aa9f"
+  
 }
