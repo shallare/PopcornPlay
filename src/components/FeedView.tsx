@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Calendar,
@@ -171,6 +171,8 @@ export function RoomCard({ room }: { room: Room }) {
           <img
             src={room.poster_url}
             alt={room.title}
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             className={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 ${
               isPrivate ? 'blur-sm brightness-50' : ''
@@ -185,7 +187,7 @@ export function RoomCard({ room }: { room: Room }) {
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#6C151E]/90 text-white shadow">
             {t.common.live}
           </span>
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-md text-white tabular-nums">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/75 text-white tabular-nums">
             {room.visibility === 'private' && <Lock className="w-3 h-3" />}
             <Users className="w-3 h-3" />
             {seated.length}/{room.capacity}
@@ -616,12 +618,16 @@ export function TitleModal({
                       <img
                         src={sim.backdropUrl}
                         alt={sim.title}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                       <img
                         src={sim.posterUrl}
                         alt=""
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="absolute right-0 top-0 h-full w-1/2 object-cover opacity-35 mix-blend-lighten pointer-events-none"
                       />
@@ -699,39 +705,56 @@ export function FeedView({
     setSelectedHomeCategory('Tout');
   }, [homeFilter]);
 
-  const liveRoomsAll = rooms.filter((r) => r.status === 'live');
-  const liveRooms = liveRoomsAll.filter((r) =>
-    roomFilter === 'all' ? true : r.visibility === roomFilter
+  const liveRoomsAll = useMemo(() => rooms.filter((r) => r.status === 'live'), [rooms]);
+  const liveRooms = useMemo(
+    () =>
+      liveRoomsAll.filter((r) =>
+        roomFilter === 'all' ? true : r.visibility === roomFilter
+      ),
+    [liveRoomsAll, roomFilter]
   );
-  const scheduledRooms = rooms.filter((r) => r.status === 'scheduled');
-  const myListItems = catalog.filter((c) => watchlistIds.includes(c.id));
+  const scheduledRooms = useMemo(
+    () => rooms.filter((r) => r.status === 'scheduled'),
+    [rooms]
+  );
+  const myListItems = useMemo(
+    () => catalog.filter((c) => watchlistIds.includes(c.id)),
+    [catalog, watchlistIds]
+  );
 
   const q = searchQuery.trim().toLowerCase();
 
   // Apply search, top navbar filter (Home / Séries / Animations), category chip, and streaming platform
-  const activeCatalog = catalog.filter((item, idx) => {
-    const plat = resolvePlatform(item, idx);
-    const matchesSearch =
-      !q ||
-      item.title.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q) ||
-      Boolean(item.genres?.some((g) => g.toLowerCase().includes(q))) ||
-      plat.toLowerCase().includes(q) ||
-      item.overview.toLowerCase().includes(q);
-    const matchesType =
-      homeFilter === 'home'
-        ? true
-        : homeFilter === 'series'
-          ? itemMatchesCategory(item, 'Séries Incontournables')
-          : itemMatchesCategory(item, 'Animation');
-    const matchesPlatform =
-      selectedPlatform === 'ALL' ? true : plat === selectedPlatform;
-    const matchesCategory =
-      selectedHomeCategory === 'Tout' ? true : itemMatchesCategory(item, selectedHomeCategory);
-    return matchesSearch && matchesType && matchesPlatform && matchesCategory;
-  });
+  const activeCatalog = useMemo(
+    () =>
+      catalog.filter((item, idx) => {
+        const plat = resolvePlatform(item, idx);
+        const matchesSearch =
+          !q ||
+          item.title.toLowerCase().includes(q) ||
+          item.category.toLowerCase().includes(q) ||
+          Boolean(item.genres?.some((g) => g.toLowerCase().includes(q))) ||
+          plat.toLowerCase().includes(q) ||
+          item.overview.toLowerCase().includes(q);
+        const matchesType =
+          homeFilter === 'home'
+            ? true
+            : homeFilter === 'series'
+              ? itemMatchesCategory(item, 'Séries Incontournables')
+              : itemMatchesCategory(item, 'Animation');
+        const matchesPlatform =
+          selectedPlatform === 'ALL' ? true : plat === selectedPlatform;
+        const matchesCategory =
+          selectedHomeCategory === 'Tout' ? true : itemMatchesCategory(item, selectedHomeCategory);
+        return matchesSearch && matchesType && matchesPlatform && matchesCategory;
+      }),
+    [catalog, q, homeFilter, selectedPlatform, selectedHomeCategory]
+  );
 
-  const safeHeroPool = activeCatalog.length > 0 ? activeCatalog : catalog;
+  const safeHeroPool = useMemo(
+    () => (activeCatalog.length > 0 ? activeCatalog : catalog),
+    [activeCatalog, catalog]
+  );
 
   useEffect(() => {
     if (q) return;
@@ -770,50 +793,88 @@ export function FeedView({
         ? SERIES_CATEGORY_FILTERS
         : HOME_CATEGORY_FILTERS;
 
-  // Rich categorized collections across Movies, Series, Japanese Anime & Western Cartoons
-  const actionItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Action'));
-  const scifiItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Science-Fiction'));
-  const thrillerItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Thriller & Mystère'));
-  const horrorItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Horreur'));
-  const japaneseAnimItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Animation Japonaise'));
-  const animesAllTimeItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Animés All-Time'));
-  const shonenItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Shōnen'));
-  const isekaiItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Isekai'));
-  const seinenItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Seinen'));
-  const animeMoviesItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Films Animés'));
-  const comicsSuperheroesItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Comics & Super-Héros'));
-  const westernAdultAnimItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Dessins Animés Adultes'));
-  const westernFamilyAnimItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Dessins Animés & Famille'));
-  const westernCartoonItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Dessins Animés'));
-  const historyItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Inspiration Historique'));
-  const kdramaItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'K-Drama'));
-  const cultSeriesItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Séries Cultes'));
-  const adultItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Interdit -18 ans'));
-  const fantasyItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Aventure & Fantastique'));
-  const dramaItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Drame'));
-  const crimeItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Crime & Enquêtes'));
-  const comedyItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Comédie'));
-  const romanceItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Romance'));
-  const familyItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Famille'));
-  const seriesItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Séries Incontournables'));
-  const docItems = activeCatalog.filter((c) => itemMatchesCategory(c, 'Documentaire'));
-  const westernMusicItems = activeCatalog.filter(
-    (c) => itemMatchesCategory(c, 'Western') || itemMatchesCategory(c, 'Musique')
+  // Rich categorized collections memoized across Movies, Series, Japanese Anime & Western Cartoons
+  const {
+    actionItems,
+    scifiItems,
+    thrillerItems,
+    horrorItems,
+    japaneseAnimItems,
+    animesAllTimeItems,
+    shonenItems,
+    isekaiItems,
+    seinenItems,
+    animeMoviesItems,
+    comicsSuperheroesItems,
+    westernAdultAnimItems,
+    westernFamilyAnimItems,
+    westernCartoonItems,
+    historyItems,
+    kdramaItems,
+    cultSeriesItems,
+    adultItems,
+    fantasyItems,
+    dramaItems,
+    crimeItems,
+    comedyItems,
+    romanceItems,
+    familyItems,
+    seriesItems,
+    docItems,
+    westernMusicItems,
+  } = useMemo(
+    () => ({
+      actionItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Action')),
+      scifiItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Science-Fiction')),
+      thrillerItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Thriller & Mystère')),
+      horrorItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Horreur')),
+      japaneseAnimItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Animation Japonaise')),
+      animesAllTimeItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Animés All-Time')),
+      shonenItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Shōnen')),
+      isekaiItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Isekai')),
+      seinenItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Seinen')),
+      animeMoviesItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Films Animés')),
+      comicsSuperheroesItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Comics & Super-Héros')),
+      westernAdultAnimItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Dessins Animés Adultes')),
+      westernFamilyAnimItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Dessins Animés & Famille')),
+      westernCartoonItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Dessins Animés')),
+      historyItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Inspiration Historique')),
+      kdramaItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'K-Drama')),
+      cultSeriesItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Séries Cultes')),
+      adultItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Interdit -18 ans')),
+      fantasyItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Aventure & Fantastique')),
+      dramaItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Drame')),
+      crimeItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Crime & Enquêtes')),
+      comedyItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Comédie')),
+      romanceItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Romance')),
+      familyItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Famille')),
+      seriesItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Séries Incontournables')),
+      docItems: activeCatalog.filter((c) => itemMatchesCategory(c, 'Documentaire')),
+      westernMusicItems: activeCatalog.filter(
+        (c) => itemMatchesCategory(c, 'Western') || itemMatchesCategory(c, 'Musique')
+      ),
+    }),
+    [activeCatalog]
+  );
+
+  const trendingItems = useMemo(
+    () => (selectedHomeCategory === 'Tout' ? activeCatalog.slice(0, 24) : activeCatalog),
+    [activeCatalog, selectedHomeCategory]
   );
 
   return (
     <div className="md:h-full md:min-h-0 grid grid-cols-1 md:grid-cols-[265px_minmax(0,1fr)] lg:grid-cols-[290px_minmax(0,1fr)] gap-4 items-stretch">
-      {/* LEFT FIXED COLUMN: Salles en cours + Continuer à regarder (horizontal swipe on mobile, stacked internal scroll on desktop) */}
-      <div className="md:h-full md:min-h-0 flex flex-col gap-3 md:gap-3.5">
-        {/* 1. Salles de cinéma en cours (horizontal on mobile, scrollable internally on md+) */}
-        <section className="liquid-glass-card rounded-[20px] md:rounded-[22px] p-3 sm:p-3.5 flex flex-col md:flex-1 md:min-h-0">
-          <div className="shrink-0 flex items-center justify-between gap-2 pb-2 md:pb-2.5">
-            <h2 className="font-display text-xs sm:text-sm font-bold text-white tracking-tight">
+      {/* DESKTOP LEFT FIXED COLUMN: Salles en cours + Continuer à regarder (hidden on mobile; mobile renders compact strips below Hero) */}
+      <div className="hidden md:flex md:h-full md:min-h-0 flex-col gap-3.5">
+        {/* 1. Salles de cinéma en cours */}
+        <section className="liquid-glass-card rounded-[22px] p-3.5 flex flex-col flex-1 min-h-0">
+          <div className="shrink-0 flex items-center justify-between gap-2 pb-2.5">
+            <h2 className="font-display text-sm font-bold text-white tracking-tight">
               {t.feed.availableRooms}
             </h2>
             <button
               onClick={cycleRoomFilter}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white/8 md:bg-transparent text-[11px] font-medium text-white/80 hover:text-white cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-transparent text-[11px] font-medium text-white/80 hover:text-white cursor-pointer"
               title="Filtrer les salles"
             >
               <SlidersHorizontal className="w-3 h-3" />
@@ -821,7 +882,7 @@ export function FeedView({
             </button>
           </div>
 
-          <div className="flex md:flex-col flex-1 min-h-0 gap-2.5 md:gap-0 overflow-x-auto md:overflow-x-hidden md:overflow-y-auto no-scrollbar md:space-y-2.5 pb-0.5 md:pb-0">
+          <div className="flex flex-col flex-1 min-h-0 overflow-x-hidden overflow-y-auto no-scrollbar space-y-2.5">
             {liveRooms.length === 0 ? (
               <p className="text-xs text-white/65 py-3 text-center w-full">{t.explore.noRooms}</p>
             ) : (
@@ -853,12 +914,14 @@ export function FeedView({
                         }
                       }
                     }}
-                    className="relative w-[228px] sm:w-[248px] md:w-full h-[90px] md:h-[96px] rounded-[16px] overflow-hidden group cursor-pointer border border-white/15 bg-black/40 shrink-0"
+                    className="relative w-full h-[96px] rounded-[16px] overflow-hidden group cursor-pointer border border-white/15 bg-black/40 shrink-0"
                   >
                     {room.poster_url ? (
                       <img
                         src={room.poster_url}
                         alt={room.title}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 ${
                           isPrivate ? 'blur-[3px] brightness-60' : ''
@@ -873,7 +936,7 @@ export function FeedView({
                       <span className="px-2 py-0.5 rounded-full bg-[#6C151E]/90 text-white">
                         {t.common.live}
                       </span>
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/50 backdrop-blur-md tabular-nums">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/75 tabular-nums">
                         {room.visibility === 'private' && <Lock className="w-2.5 h-2.5" />}
                         {seated.length}/{room.capacity}
                       </span>
@@ -890,7 +953,7 @@ export function FeedView({
                       </div>
 
                       <span
-                        className="w-7 h-7 rounded-full bg-white/25 backdrop-blur-md text-white group-hover:bg-white group-hover:text-[#1C1410] flex items-center justify-center shrink-0 transition-all"
+                        className="w-7 h-7 rounded-full bg-white/25 text-white group-hover:bg-white group-hover:text-[#1C1410] flex items-center justify-center shrink-0 transition-all"
                         aria-label={isPrivate ? t.feed.requestJoin : t.feed.joinRoom}
                       >
                         {isPrivate ? (
@@ -911,16 +974,16 @@ export function FeedView({
           </div>
         </section>
 
-        {/* 2. Continue Watching (horizontal strip on mobile, scrollable internally on md+) */}
-        <section className="liquid-glass-card rounded-[20px] md:rounded-[22px] p-3 sm:p-3.5 flex flex-col md:flex-1 md:min-h-0">
-          <div className="shrink-0 pb-2 flex items-baseline justify-between gap-2 md:block">
-            <h2 className="font-display text-xs sm:text-sm font-bold text-white tracking-tight">
+        {/* 2. Continue Watching */}
+        <section className="liquid-glass-card rounded-[22px] p-3.5 flex flex-col flex-1 min-h-0">
+          <div className="shrink-0 pb-2">
+            <h2 className="font-display text-sm font-bold text-white tracking-tight">
               {t.feed.continueWatching}
             </h2>
             <p className="text-[10px] text-white/65 truncate">{t.feed.resumeHint}</p>
           </div>
 
-          <div className="flex md:flex-col flex-1 min-h-0 gap-2 md:gap-0 overflow-x-auto md:overflow-x-hidden md:overflow-y-auto no-scrollbar md:space-y-1.5">
+          <div className="flex flex-col flex-1 min-h-0 overflow-x-hidden overflow-y-auto no-scrollbar space-y-1.5">
             {continueWatching.length === 0 ? (
               <p className="text-xs text-white/65 py-3 text-center w-full">{t.library.emptyHistory}</p>
             ) : (
@@ -936,12 +999,14 @@ export function FeedView({
                   <button
                     key={cw.id}
                     onClick={() => resumeWatching(cw)}
-                    className="w-[215px] md:w-full shrink-0 flex items-center gap-2.5 p-2 md:p-1.5 rounded-[12px] bg-white/6 md:bg-transparent hover:bg-white/12 transition-colors text-left group cursor-pointer"
+                    className="w-full shrink-0 flex items-center gap-2.5 p-1.5 rounded-[12px] bg-transparent hover:bg-white/12 transition-colors text-left group cursor-pointer"
                   >
                     <div className="relative w-10 h-10 rounded-[10px] overflow-hidden shrink-0 bg-black/50 border border-white/15">
                       <img
                         src={cw.posterUrl}
                         alt={cw.title}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
@@ -973,8 +1038,8 @@ export function FeedView({
         </section>
       </div>
 
-      {/* RIGHT SCROLLABLE COLUMN: Hero (same height as Salles en cours) + Categorized Film Rows */}
-      <div className="md:h-full md:min-h-0 md:overflow-y-auto overflow-x-hidden no-scrollbar space-y-4 pr-0.5 pb-2">
+      {/* RIGHT SCROLLABLE COLUMN: Hero + (Mobile-only Salles & Continue Watching) + Categorized Film Rows */}
+      <div className="md:h-full md:min-h-0 md:overflow-y-auto overflow-x-hidden no-scrollbar space-y-3.5 md:space-y-4 md:pr-0.5 pb-2">
         {/* Active Navbar / Platform Filter Pill Bar */}
         {hasActiveFilter && (
           <div className="liquid-glass-card rounded-[16px] px-3.5 py-2 flex items-center justify-between gap-3">
@@ -1007,12 +1072,13 @@ export function FeedView({
           </div>
         )}
 
-        {/* Featured Hero Banner — matched exactly to Salles en cours height (50% of container minus half gap) */}
+        {/* Featured Hero Banner — leads at top on mobile, matches Salles en cours height on desktop */}
         {hero && (
-          <section className="relative rounded-[20px] sm:rounded-[22px] overflow-hidden min-h-[215px] sm:min-h-[240px] md:h-[calc(50%-0.4375rem)] md:min-h-[210px] flex flex-col justify-between p-4 sm:p-6 border border-white/20 bg-gradient-to-br from-[#3A1419] via-[#1B1112] to-[#0C0A0A] shadow-[0_18px_42px_rgba(0,0,0,0.3)]">
+          <section className="relative rounded-[20px] sm:rounded-[22px] overflow-hidden min-h-[230px] sm:min-h-[245px] md:h-[calc(50%-0.4375rem)] md:min-h-[210px] flex flex-col justify-between p-4 sm:p-6 border border-white/20 bg-gradient-to-br from-[#3A1419] via-[#1B1112] to-[#0C0A0A] shadow-[0_18px_42px_rgba(0,0,0,0.3)]">
             <img
               src={hero.backdropUrl}
               alt={hero.title}
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={(e) => {
                 e.currentTarget.style.display = 'none';
@@ -1022,6 +1088,7 @@ export function FeedView({
             <img
               src={hero.posterUrl}
               alt=""
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={(e) => {
                 e.currentTarget.style.display = 'none';
@@ -1109,6 +1176,180 @@ export function FeedView({
           </section>
         )}
 
+        {/* MOBILE-ONLY COMPACT STRIPS: Salles en cours + Continuer à regarder (placed cleanly below Hero) */}
+        <div className="md:hidden space-y-2.5">
+          {liveRooms.length === 0 ? (
+            <div className="liquid-glass-card rounded-[16px] px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-display text-xs font-bold text-white shrink-0">
+                  {t.feed.availableRooms}
+                </span>
+                <span className="text-[11px] text-white/55 truncate">· {t.explore.noRooms}</span>
+              </div>
+              <button
+                onClick={cycleRoomFilter}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 text-[11px] font-medium text-white/85 shrink-0 cursor-pointer"
+                title="Filtrer les salles"
+              >
+                <SlidersHorizontal className="w-3 h-3" />
+                <span>{roomFilterLabel}</span>
+              </button>
+            </div>
+          ) : (
+            <section className="liquid-glass-card rounded-[18px] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-xs font-bold text-white tracking-tight">
+                  {t.feed.availableRooms}
+                </h2>
+                <button
+                  onClick={cycleRoomFilter}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 text-[11px] font-medium text-white/85 cursor-pointer"
+                  title="Filtrer les salles"
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                  <span>{roomFilterLabel}</span>
+                </button>
+              </div>
+              <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
+                {liveRooms.map((room) => {
+                  const seated = room.members.filter((m) => m.status === 'seated');
+                  const isPrivate =
+                    room.visibility === 'private' && room.host_id !== profile?.id;
+                  const isRequested = requestedRoomIds.includes(room.id);
+
+                  return (
+                    <div
+                      key={room.id}
+                      onClick={() => {
+                        if (isPrivate) {
+                          if (!isRequested) requestPrivateAccess(room.id);
+                        } else {
+                          joinRoom(room.code);
+                        }
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          if (isPrivate) {
+                            if (!isRequested) requestPrivateAccess(room.id);
+                          } else {
+                            joinRoom(room.code);
+                          }
+                        }
+                      }}
+                      className="relative w-[224px] h-[86px] rounded-[14px] overflow-hidden group cursor-pointer border border-white/15 bg-black/40 shrink-0"
+                    >
+                      {room.poster_url ? (
+                        <img
+                          src={room.poster_url}
+                          alt={room.title}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          className={`w-full h-full object-cover ${
+                            isPrivate ? 'blur-[3px] brightness-60' : ''
+                          }`}
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-gradient-to-br from-[#6C151E]/60 to-black" />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/35 to-black/15" />
+
+                      <div className="absolute top-1.5 left-2 right-2 flex items-center justify-between text-[10px] font-semibold text-white/90">
+                        <span className="px-2 py-0.5 rounded-full bg-[#6C151E]/90 text-white">
+                          {t.common.live}
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/75 tabular-nums">
+                          {room.visibility === 'private' && <Lock className="w-2.5 h-2.5" />}
+                          {seated.length}/{room.capacity}
+                        </span>
+                      </div>
+
+                      <div className="absolute bottom-1.5 left-2 right-2 flex items-end justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="font-display text-xs font-bold text-white leading-snug truncate">
+                            {room.title}
+                          </p>
+                          <p className="text-[10px] text-white/75 truncate">
+                            @{room.host_username} · {room.category}
+                          </p>
+                        </div>
+                        <span className="w-6 h-6 rounded-full bg-white/25 text-white flex items-center justify-center shrink-0">
+                          {isPrivate ? (
+                            isRequested ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Lock className="w-3 h-3" />
+                            )
+                          ) : (
+                            <Play className="w-3 h-3 fill-current ml-0.5" />
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {continueWatching.length > 0 && (
+            <section className="liquid-glass-card rounded-[18px] p-3 space-y-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="font-display text-xs font-bold text-white tracking-tight">
+                  {t.feed.continueWatching}
+                </h2>
+                <span className="text-[10px] text-white/60 truncate">{t.feed.resumeHint}</span>
+              </div>
+              <div className="flex gap-2 overflow-x-auto no-scrollbar">
+                {continueWatching.map((cw) => {
+                  const visLabel = cw.visibility === 'private' ? t.common.private : t.common.public;
+                  const timeLabel =
+                    cw.season != null && cw.episode != null
+                      ? `S${cw.season} · Ép. ${cw.episode}`
+                      : formatTime(cw.position);
+
+                  return (
+                    <button
+                      key={cw.id}
+                      onClick={() => resumeWatching(cw)}
+                      className="w-[210px] shrink-0 flex items-center gap-2.5 p-2 rounded-[12px] bg-white/8 hover:bg-white/14 transition-colors text-left cursor-pointer"
+                    >
+                      <div className="relative w-10 h-10 rounded-[10px] overflow-hidden shrink-0 bg-black/50 border border-white/15">
+                        <img
+                          src={cw.posterUrl}
+                          alt={cw.title}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60">
+                          <div
+                            className="h-full bg-[#F5DABF]"
+                            style={{ width: `${Math.round(cw.progressRatio * 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-white truncate">{cw.title}</p>
+                        <p className="text-[10px] text-white/65 truncate tabular-nums">
+                          {timeLabel} · {visLabel}
+                        </p>
+                      </div>
+                      <span className="w-7 h-7 rounded-full bg-white/18 text-white flex items-center justify-center shrink-0">
+                        <Play className="w-3 h-3 fill-current ml-0.5" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+
         {/* Horizontal Scrollable Genre / Category Selector */}
         <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
           {currentFilterChips.map((cat) => {
@@ -1141,6 +1382,7 @@ export function FeedView({
               <PosterRow
                 title={t.feed.myList}
                 items={myListItems}
+                maxItems={24}
                 onOpen={setSelectedTitle}
                 onQuickRoom={onSelectCatalogForRoom}
               />
@@ -1158,7 +1400,8 @@ export function FeedView({
                         ? 'Séries · Tendances du moment'
                         : t.feed.trending
               }
-              items={selectedHomeCategory === 'Tout' ? activeCatalog.slice(0, 24) : activeCatalog}
+              items={trendingItems}
+              maxItems={selectedHomeCategory === 'Tout' ? 24 : 48}
               onOpen={setSelectedTitle}
               onQuickRoom={onSelectCatalogForRoom}
             />
@@ -1169,6 +1412,7 @@ export function FeedView({
                   <PosterRow
                     title="Animés All-Time · Légendes du Manga (Japon)"
                     items={animesAllTimeItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1178,6 +1422,7 @@ export function FeedView({
                   <PosterRow
                     title="Shōnen & Combat (Animés Japonais)"
                     items={shonenItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1187,6 +1432,7 @@ export function FeedView({
                   <PosterRow
                     title="Isekai & Mondes Parallèles (Animés Japonais)"
                     items={isekaiItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1196,6 +1442,7 @@ export function FeedView({
                   <PosterRow
                     title="Seinen, Sombre & Psychologique (Animés Japonais)"
                     items={seinenItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1205,6 +1452,7 @@ export function FeedView({
                   <PosterRow
                     title="Films d'Animation Japonaise"
                     items={animeMoviesItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1214,6 +1462,7 @@ export function FeedView({
                   <PosterRow
                     title="Dessins Animés · Comics, Webcomics & Super-Héros"
                     items={comicsSuperheroesItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1223,6 +1472,7 @@ export function FeedView({
                   <PosterRow
                     title="Dessins Animés Adultes & Comédies Cultes (Hors Japon)"
                     items={westernAdultAnimItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1232,6 +1482,7 @@ export function FeedView({
                   <PosterRow
                     title="Dessins Animés & Studios (Disney, Pixar, DreamWorks)"
                     items={westernFamilyAnimItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1245,6 +1496,7 @@ export function FeedView({
                   <PosterRow
                     title="Séries Cultes & All-Time"
                     items={cultSeriesItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1254,6 +1506,7 @@ export function FeedView({
                   <PosterRow
                     title="Action & Aventure (Séries)"
                     items={actionItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1263,6 +1516,7 @@ export function FeedView({
                   <PosterRow
                     title="Science-Fiction & Fantastique (Séries)"
                     items={scifiItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1272,6 +1526,7 @@ export function FeedView({
                   <PosterRow
                     title="Crime, Polar & Enquêtes"
                     items={crimeItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1281,6 +1536,7 @@ export function FeedView({
                   <PosterRow
                     title="Thriller & Mystère"
                     items={thrillerItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1290,6 +1546,7 @@ export function FeedView({
                   <PosterRow
                     title="Drame"
                     items={dramaItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1299,6 +1556,7 @@ export function FeedView({
                   <PosterRow
                     title="Comédie"
                     items={comedyItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1308,6 +1566,7 @@ export function FeedView({
                   <PosterRow
                     title="K-Dramas & Séries Coréennes"
                     items={kdramaItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1317,6 +1576,7 @@ export function FeedView({
                   <PosterRow
                     title="Horreur & Surnaturel"
                     items={horrorItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1326,6 +1586,7 @@ export function FeedView({
                   <PosterRow
                     title="Séries Historiques & Épiques"
                     items={historyItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1335,6 +1596,7 @@ export function FeedView({
                   <PosterRow
                     title="Séries Documentaires"
                     items={docItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1348,6 +1610,7 @@ export function FeedView({
                   <PosterRow
                     title="Séries incontournables"
                     items={seriesItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1357,6 +1620,7 @@ export function FeedView({
                   <PosterRow
                     title="Action"
                     items={actionItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1366,6 +1630,7 @@ export function FeedView({
                   <PosterRow
                     title="Science-Fiction"
                     items={scifiItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1375,6 +1640,7 @@ export function FeedView({
                   <PosterRow
                     title="Thriller & Mystère"
                     items={thrillerItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1384,6 +1650,7 @@ export function FeedView({
                   <PosterRow
                     title="Horreur & Frissons"
                     items={horrorItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1393,6 +1660,7 @@ export function FeedView({
                   <PosterRow
                     title="Animés All-Time · Japon"
                     items={animesAllTimeItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1402,6 +1670,7 @@ export function FeedView({
                   <PosterRow
                     title="Animés Japonais · Shōnen, Isekai & Seinen"
                     items={japaneseAnimItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1411,6 +1680,7 @@ export function FeedView({
                   <PosterRow
                     title="Dessins Animés, Comics & Studios (Hors Japon)"
                     items={westernCartoonItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1420,6 +1690,7 @@ export function FeedView({
                   <PosterRow
                     title="Aventure & Fantastique"
                     items={fantasyItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1429,6 +1700,7 @@ export function FeedView({
                   <PosterRow
                     title="Crime & Enquêtes"
                     items={crimeItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1438,6 +1710,7 @@ export function FeedView({
                   <PosterRow
                     title="Comédie"
                     items={comedyItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1447,6 +1720,7 @@ export function FeedView({
                   <PosterRow
                     title="Drame"
                     items={dramaItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1456,6 +1730,7 @@ export function FeedView({
                   <PosterRow
                     title="Inspiration Historique"
                     items={historyItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1465,6 +1740,7 @@ export function FeedView({
                   <PosterRow
                     title="K-Dramas & Séries Coréennes"
                     items={kdramaItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1474,6 +1750,7 @@ export function FeedView({
                   <PosterRow
                     title="Romance"
                     items={romanceItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1483,6 +1760,7 @@ export function FeedView({
                   <PosterRow
                     title="Famille"
                     items={familyItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1492,6 +1770,7 @@ export function FeedView({
                   <PosterRow
                     title="Interdit aux moins de 18 ans"
                     items={adultItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1501,6 +1780,7 @@ export function FeedView({
                   <PosterRow
                     title="Documentaires"
                     items={docItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1510,6 +1790,7 @@ export function FeedView({
                   <PosterRow
                     title="Western & Musique"
                     items={westernMusicItems}
+                    maxItems={24}
                     onOpen={setSelectedTitle}
                     onQuickRoom={onSelectCatalogForRoom}
                   />
@@ -1567,32 +1848,35 @@ export function FeedView({
   );
 }
 
-function PosterRow({
+const PosterRow = memo(function PosterRow({
   title,
   items,
+  maxItems,
   onOpen,
   onQuickRoom,
 }: {
   title: string;
   items: CatalogItem[];
+  maxItems?: number;
   onOpen: (item: CatalogItem) => void;
   onQuickRoom: (item: CatalogItem) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const visibleItems = maxItems ? items.slice(0, maxItems) : items;
 
   const scrollRow = (dir: -1 | 1) => {
     scrollRef.current?.scrollBy({ left: dir * 420, behavior: 'smooth' });
   };
 
   return (
-    <section className="space-y-2.5 group/row">
+    <section className="space-y-2.5 group/row poster-row-perf">
       <div className="flex items-center justify-between gap-2">
         <h2 className="font-display text-xs uppercase tracking-[0.12em] font-bold text-white/85 truncate">
           {title}
         </h2>
         <div className="flex items-center gap-1.5 shrink-0">
           <span className="text-[11px] text-white/55 tabular-nums mr-1">{items.length}</span>
-          {items.length > 4 && (
+          {visibleItems.length > 4 && (
             <div className="hidden sm:flex items-center gap-1">
               <button
                 type="button"
@@ -1615,7 +1899,7 @@ function PosterRow({
         </div>
       </div>
       <div ref={scrollRef} className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-        {items.map((item, idx) => {
+        {visibleItems.map((item, idx) => {
           const plat = resolvePlatform(item, idx);
           return (
             <div
@@ -1635,6 +1919,8 @@ function PosterRow({
                 <img
                   src={item.posterUrl}
                   alt={item.title}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={(e) => {
                     e.currentTarget.style.display = 'none';
@@ -1643,7 +1929,7 @@ function PosterRow({
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25" />
 
-                <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-white text-[10px] font-bold tabular-nums">
+                <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/80 text-white text-[10px] font-bold tabular-nums">
                   ★ {item.rating.toFixed(1)}
                 </span>
 
@@ -1654,9 +1940,9 @@ function PosterRow({
                     onQuickRoom(item);
                   }}
                   aria-label="Lancer une salle"
-                  className="absolute bottom-2 right-2 w-8 h-8 md:w-7 md:h-7 rounded-full bg-white text-[#1C1410] opacity-95 md:opacity-0 md:group-hover:opacity-100 hover:bg-[#F5DABF] flex items-center justify-center shadow transition-all cursor-pointer"
+                  className="absolute bottom-2 right-2 w-7 h-7 rounded-full bg-white/95 text-[#1C1410] opacity-95 md:opacity-0 md:group-hover:opacity-100 hover:bg-[#F5DABF] flex items-center justify-center shadow transition-all cursor-pointer"
                 >
-                  <Play className="w-3.5 h-3.5 md:w-3 md:h-3 fill-current ml-0.5" />
+                  <Play className="w-3 h-3 fill-current ml-0.5" />
                 </button>
               </div>
               <p className="mt-1.5 text-xs font-semibold text-white truncate">{item.title}</p>
@@ -1669,4 +1955,4 @@ function PosterRow({
       </div>
     </section>
   );
-}
+});

@@ -242,6 +242,8 @@ export function ExploreView({
                     <img
                       src={item.posterUrl}
                       alt={item.title}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={(e) => {
                         e.currentTarget.style.display = 'none';

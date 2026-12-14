@@ -10,7 +10,7 @@ if (typeof process.loadEnvFile === 'function') {
 }
 
 const TMDB_BASE = 'https://api.themoviedb.org/3';
-const TMDB_IMG_POSTER = 'https://image.tmdb.org/t/p/w500';
+const TMDB_IMG_POSTER = 'https://image.tmdb.org/t/p/w342';
 const TMDB_IMG_BACKDROP = 'https://image.tmdb.org/t/p/w1280';
 
 const SAMPLE_STREAMS = [
@@ -78,6 +78,7 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>();
+const inflightCatalog = new Map<string, Promise<unknown[]>>();
 
 function getTmdbToken(): string {
   return process.env.TMDB_API_READ_TOKEN?.trim() || '';
@@ -886,11 +887,21 @@ export function createApiApp() {
       const catalogCacheKey = `catalog:full:v4:${lang}`;
       const cachedFull = cache.get(catalogCacheKey);
       if (cachedFull && cachedFull.expiresAt > Date.now()) {
+        res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=600, stale-while-revalidate=1200');
         res.json({ items: cachedFull.data, source: 'tmdb' });
         return;
       }
 
-      // Wave 1: Trending + Rich TV Series Catalog across all TV genres
+      const existingInflight = inflightCatalog.get(catalogCacheKey);
+      if (existingInflight) {
+        const items = await existingInflight;
+        res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=600, stale-while-revalidate=1200');
+        res.json({ items, source: 'tmdb' });
+        return;
+      }
+
+      const buildPromise = (async () => {
+        // Wave 1: Trending + Rich TV Series Catalog across all TV genres
       const [
         trendingRes,
         moviesRes,
@@ -1145,7 +1156,17 @@ export function createApiApp() {
       );
 
       cache.set(catalogCacheKey, { expiresAt: Date.now() + 10 * 60_000, data: items });
-      res.json({ items, source: 'tmdb' });
+      return items;
+      })();
+
+      inflightCatalog.set(catalogCacheKey, buildPromise);
+      try {
+        const items = await buildPromise;
+        res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=600, stale-while-revalidate=1200');
+        res.json({ items, source: 'tmdb' });
+      } finally {
+        inflightCatalog.delete(catalogCacheKey);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'TMDB error';
       res.status(502).json({ error: msg, items: [] });
