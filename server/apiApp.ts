@@ -1,10 +1,12 @@
 import express from 'express';
 import { gunzipSync } from 'node:zlib';
 
-try {
-  process.loadEnvFile();
-} catch {
-  // .env optional if variables are provided by the host environment
+if (typeof process.loadEnvFile === 'function') {
+  try {
+    process.loadEnvFile();
+  } catch {
+    // .env optional if variables are provided by the host environment
+  }
 }
 
 const TMDB_BASE = 'https://api.themoviedb.org/3';
@@ -817,7 +819,12 @@ export function createApiApp() {
   app.use(express.json());
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, mode: 'live', ws: true });
+    res.json({
+      ok: true,
+      mode: 'live',
+      ws: true,
+      tmdbConfigured: Boolean(getTmdbToken()),
+    });
   });
 
   app.get('/api/tmdb/catalog', async (req, res) => {

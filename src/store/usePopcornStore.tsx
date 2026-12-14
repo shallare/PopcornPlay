@@ -1919,12 +1919,162 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         qs.set('lang', lang);
 
         const res = await fetch(`/api/sources/resolve?${qs.toString()}`);
-        if (!res.ok) return [];
-        const json = (await res.json()) as { sources?: ResolvedSourceOption[] };
-        return json.sources ?? [];
+        if (res.ok) {
+          const json = (await res.json()) as { sources?: ResolvedSourceOption[] };
+          if (Array.isArray(json.sources) && json.sources.length > 0) {
+            return json.sources;
+          }
+        }
       } catch {
-        return [];
+        // Fallback below guarantees sources are always selectable even if /api/sources/resolve fails
       }
+
+      const tmdbId = params.tmdbNumericId && params.tmdbNumericId > 0 ? params.tmdbNumericId : null;
+      const mediaType = params.contentType === 'tv' ? 'tv' : 'movie';
+      const season = params.season && params.season > 0 ? params.season : 1;
+      const episode = params.episode && params.episode > 0 ? params.episode : 1;
+      const sampleUrl = params.sampleStreamUrl || SAMPLE_STREAMS.sintelHd;
+
+      if (!tmdbId) {
+        const fallback: ResolvedSourceOption[] = [
+          {
+            id: 'direct',
+            label: 'PopcornPlay MP4 (Lecteur Natif · Contrôle Hôte)',
+            shortLabel: 'PopcornPlay MP4',
+            sourceType: 'stream_url',
+            url: sampleUrl,
+            hostControl: 'full',
+            quality: '1080p MP4',
+            note: 'Lecteur HTML5 PopcornPlay · Contrôle Hôte complet',
+            languageCategory: 'multi',
+            languageLabel: 'Multilingue (FR / EN / ES)',
+          },
+        ];
+        if (params.youtubeKey) {
+          fallback.push({
+            id: 'youtube',
+            label: 'YouTube Sync (Contrôle Hôte API)',
+            shortLabel: 'YouTube Sync',
+            sourceType: 'embed_url',
+            url: `https://www.youtube.com/embed/${encodeURIComponent(params.youtubeKey)}?autoplay=1&enablejsapi=1&rel=0&playsinline=1`,
+            hostControl: 'youtube',
+            quality: '1080p',
+            note: 'Play/Pause/Timeline pilotés par l’hôte',
+            languageCategory: 'multi',
+            languageLabel: 'Multilingue · Bande-annonce',
+          });
+        }
+        return fallback;
+      }
+
+      const cineflixUrl =
+        mediaType === 'tv'
+          ? `https://cineflix.click/embed/tv/${tmdbId}/${season}/${episode}?lang=fr&audio=fr&sub=fr&logo=0&title=0&color=6C151E&episodes=1&autoskip=1`
+          : `https://cineflix.click/embed/movie/${tmdbId}?lang=fr&audio=fr&sub=fr&logo=0&title=0&color=6C151E&autoskip=1`;
+
+      const fallbackList: ResolvedSourceOption[] = [
+        {
+          id: 'direct',
+          label: 'PopcornPlay MP4 (Lecteur Principal · Contrôle Hôte)',
+          shortLabel: 'PopcornPlay MP4',
+          sourceType: 'embed_url',
+          url: cineflixUrl,
+          hostControl: 'full',
+          quality: '1080p / 4K',
+          note: 'Lecteur principal PopcornPlay · Interface FR & contrôle Hôte',
+          languageCategory: 'multi',
+          languageLabel: 'Français & Multilingue (25 serveurs)',
+        },
+        {
+          id: 'frembed',
+          label: 'Frembed VF / VOSTFR (Catalogue Français)',
+          shortLabel: 'Frembed VF',
+          sourceType: 'embed_url',
+          url:
+            mediaType === 'tv'
+              ? `https://frembed.rest/embed/serie/${tmdbId}?sa=${season}&epi=${episode}`
+              : `https://frembed.rest/embed/movie/${tmdbId}`,
+          hostControl: 'embed',
+          quality: '1080p VF',
+          note: 'Serveurs VF & VOSTFR dédiés · Catalogue français complet',
+          languageCategory: 'fr',
+          languageLabel: 'Français (VF / VOSTFR)',
+        },
+        {
+          id: 'cineflix',
+          label: 'CineFlix FR (25 Serveurs · Sous-titres FR)',
+          shortLabel: 'CineFlix FR',
+          sourceType: 'embed_url',
+          url: cineflixUrl,
+          hostControl: 'full',
+          quality: '1080p / 4K',
+          note: '25 serveurs auto · Menus FR, sous-titres FR & synchro Hôte',
+          languageCategory: 'fr',
+          languageLabel: 'Français (Interface & Sous-titres FR)',
+        },
+        {
+          id: 'vidprime',
+          label: 'VidPrime Multi-Serveurs (International)',
+          shortLabel: 'VidPrime',
+          sourceType: 'embed_url',
+          url:
+            mediaType === 'tv'
+              ? `https://vidprime.top/tv/${tmdbId}/${season}/${episode}`
+              : `https://vidprime.top/movie/${tmdbId}`,
+          hostControl: 'embed',
+          quality: '1080p HD',
+          note: 'Serveurs internationaux haute disponibilité',
+          languageCategory: 'other',
+          languageLabel: 'Autres langues · Multi',
+        },
+        {
+          id: 'vidsrc',
+          label: 'VidSrc HD (English Original)',
+          shortLabel: 'VidSrc',
+          sourceType: 'embed_url',
+          url:
+            mediaType === 'tv'
+              ? `https://vidsrc.sh/embed/tv/${tmdbId}/${season}/${episode}/`
+              : `https://vidsrc.sh/embed/movie/${tmdbId}/`,
+          hostControl: 'embed',
+          quality: '1080p HD',
+          note: 'Lecteur direct VidSrc · English HD',
+          languageCategory: 'en',
+          languageLabel: 'English HD',
+        },
+        {
+          id: 'vidfast',
+          label: 'VidFast Pro (English & Multi-Sub)',
+          shortLabel: 'VidFast',
+          sourceType: 'embed_url',
+          url:
+            mediaType === 'tv'
+              ? `https://vidfast.pro/tv/${tmdbId}/${season}/${episode}`
+              : `https://vidfast.pro/movie/${tmdbId}`,
+          hostControl: 'embed',
+          quality: '1080p HD',
+          note: 'Lecteur anglais rapide · Multi-Sub',
+          languageCategory: 'en',
+          languageLabel: 'English · Multi-Sub',
+        },
+      ];
+
+      if (params.youtubeKey) {
+        fallbackList.push({
+          id: 'youtube',
+          label: 'YouTube Sync (Contrôle Hôte API)',
+          shortLabel: 'YouTube Sync',
+          sourceType: 'embed_url',
+          url: `https://www.youtube.com/embed/${encodeURIComponent(params.youtubeKey)}?autoplay=1&enablejsapi=1&rel=0&playsinline=1`,
+          hostControl: 'youtube',
+          quality: '1080p',
+          note: 'Play/Pause/Timeline pilotés par l’hôte',
+          languageCategory: 'multi',
+          languageLabel: 'Multilingue · Bande-annonce',
+        });
+      }
+
+      return fallbackList;
     },
     [lang]
   );
