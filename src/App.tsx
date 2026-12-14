@@ -63,14 +63,19 @@ function AppShell() {
   const mobileCatMenuRef = useRef<HTMLDivElement>(null);
 
   // Close Categories popover on outside click
- useEffect(() => {
-  console.log('[PopcornPlay Auth Debug]', {
-    authReady,
-    authAuthenticated,
-    profileExists: !!profile,
-    profile,
-  });
-}, [authReady, authAuthenticated, profile]);
+  useEffect(() => {
+    if (!catOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      const insideDesktop = catMenuRef.current?.contains(target);
+      const insideMobile = mobileCatMenuRef.current?.contains(target);
+      if (!insideDesktop && !insideMobile) {
+        setCatOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [catOpen]);
 
   // Support ?room=CODE query parameter deep link
   useEffect(() => {

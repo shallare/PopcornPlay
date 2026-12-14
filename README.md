@@ -1,4 +1,4 @@
-#PopcornPlay
+# Hive Cinema
 
 Le cinéma, ensemble, où que vous soyez. Application mobile (iOS, Android) et web pour regarder un film ou une série en synchro avec ses amis, parler au micro de façon ciblée et réagir en direct.
 
