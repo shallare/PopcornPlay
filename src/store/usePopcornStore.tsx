@@ -430,25 +430,39 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.classList.add('dark');
   }, []);
 
-  // Fetch live TMDB trending catalog on startup & language change
+  const refreshCatalog = useCallback(async (targetLang: LanguageCode) => {
+    try {
+      const res = await fetch(`/api/tmdb/catalog?lang=${targetLang}&type=all`);
+      if (!res.ok) return false;
+      const data = (await res.json()) as { items?: CatalogItem[] } | null;
+      if (data?.items && data.items.length > 0) {
+        const seenTitles = new Set(data.items.map((x) => x.title.toLowerCase()));
+        const extras = INITIAL_CATALOG.filter((c) => !seenTitles.has(c.title.toLowerCase()));
+        setCatalog([...data.items, ...extras]);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  // Fetch live TMDB catalog on startup & language change (shared across the entire platform)
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/tmdb/catalog?lang=${lang}&type=all`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { items?: CatalogItem[] } | null) => {
-        if (!cancelled && data?.items && data.items.length > 0) {
-          const seenTitles = new Set(data.items.map((x) => x.title.toLowerCase()));
-          const extras = INITIAL_CATALOG.filter((c) => !seenTitles.has(c.title.toLowerCase()));
-          setCatalog([...data.items, ...extras]);
-        }
-      })
-      .catch(() => {
-        // Keep seeded fallback catalog if offline
-      });
+    let retryTimer: number | undefined;
+    void refreshCatalog(lang).then((ok) => {
+      if (!cancelled && !ok) {
+        retryTimer = window.setTimeout(() => {
+          if (!cancelled) void refreshCatalog(lang);
+        }, 2000);
+      }
+    });
     return () => {
       cancelled = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
-  }, [lang]);
+  }, [lang, refreshCatalog]);
 
   const hydrateUserState = useCallback((uidVal: string, d: DocumentData) => {
     const mappedPlan = (
@@ -502,6 +516,17 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         setWatchlistIds([]);
         setRequestedRoomIds([]);
         setActiveRoomCode(null);
+        setActiveTab('feed');
+        setHomeFilter('home');
+        setSearchQuery('');
+        setSelectedPlatform('ALL');
+        setPreferredPlatformState('ALL');
+        setBackgroundThemeState('lounge');
+        setCustomBackgroundUrlState(null);
+        setPreferredAudioLangState('fr');
+        setPreferredQualityState('1080p');
+        setAutoplayNextState(true);
+        setFriends(DEFAULT_FRIENDS);
         fetchedMemberRoomsRef.current.clear();
         setAuthReady(true);
         return;
@@ -624,26 +649,29 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     );
 
     const local = loadLocalPrefs(uid);
-    if (local.backgroundTheme) setBackgroundThemeState(local.backgroundTheme);
+    setBackgroundThemeState(local.backgroundTheme ?? 'lounge');
     if (typeof local.customBackgroundUrl === 'string' && local.customBackgroundUrl.trim()) {
       setCustomBackgroundUrlState(local.customBackgroundUrl.trim());
     } else {
       setCustomBackgroundUrlState(null);
     }
-    if (local.preferredPlatform) {
-      setPreferredPlatformState(local.preferredPlatform);
-      setSelectedPlatform(local.preferredPlatform);
+    const nextPlatform = local.preferredPlatform ?? 'ALL';
+    setPreferredPlatformState(nextPlatform);
+    setSelectedPlatform(nextPlatform);
+    setPreferredAudioLangState(local.preferredAudioLang ?? 'fr');
+    setPreferredQualityState(local.preferredQuality ?? '1080p');
+    setAutoplayNextState(typeof local.autoplayNext === 'boolean' ? local.autoplayNext : true);
+    setFriends(Array.isArray(local.friends) ? local.friends : DEFAULT_FRIENDS);
+
+    if (catalog.length <= INITIAL_CATALOG.length) {
+      void refreshCatalog(lang);
     }
-    if (local.preferredAudioLang) setPreferredAudioLangState(local.preferredAudioLang);
-    if (local.preferredQuality) setPreferredQualityState(local.preferredQuality);
-    if (typeof local.autoplayNext === 'boolean') setAutoplayNextState(local.autoplayNext);
-    if (Array.isArray(local.friends)) setFriends(local.friends);
 
     return () => {
       unsubUser();
       unsubCw();
     };
-  }, [authReady, uid]);
+  }, [authReady, uid, refreshCatalog]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 3. Live Rooms listeners (public rooms + host's own rooms, strictly bounded and rule-aligned)
   useEffect(() => {
