@@ -488,72 +488,113 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   // 1. Auth readiness gate + ensure Firestore user profile exists synchronously before revealing UI
   useEffect(() => {
     let active = true;
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      if (!active) return;
-      setAuthUser(user);
-      if (!user) {
-        setProfile(null);
-        setPublicRoomsMap({});
-        setHostedRoomsMap({});
-        setAdmittedRoomsMap({});
-        setMembersByRoom({});
-        setContinueWatching([]);
-        setJoinRequests([]);
-        setWatchlistIds([]);
-        setRequestedRoomIds([]);
-        setActiveRoomCode(null);
-        fetchedMemberRoomsRef.current.clear();
-        setAuthReady(true);
-        return;
-      }
+    
+const unsub = onAuthStateChanged(
+  auth,
+  async (user) => {
+    if (!active) return;
 
-      const userPath = `users/${user.uid}`;
-      const userRef = doc(db, 'users', user.uid);
-      try {
-        const snap = await getDoc(userRef);
+    setAuthUser(user);
+
+    if (!user) {
+      setProfile(null);
+      setPublicRoomsMap({});
+      setHostedRoomsMap({});
+      setAdmittedRoomsMap({});
+      setMembersByRoom({});
+      setContinueWatching([]);
+      setJoinRequests([]);
+      setWatchlistIds([]);
+      setRequestedRoomIds([]);
+      setActiveRoomCode(null);
+      fetchedMemberRoomsRef.current.clear();
+      setAuthReady(true);
+      return;
+    }
+
+    const userPath = `users/${user.uid}`;
+    const userRef = doc(db, 'users', user.uid);
+
+    try {
+      const snap = await getDoc(userRef);
+
+      if (!active) return;
+
+      if (!snap.exists()) {
+        const displayName = (
+          user.displayName?.trim() ||
+          user.email?.split('@')[0] ||
+          'Membre PopcornPlay'
+        ).slice(0, 80);
+
+        const username = sanitizeUsername(
+          user.displayName || user.email?.split('@')[0] || 'membre'
+        );
+
+        const initialUserData = {
+          uid: user.uid,
+          email: (user.email || `${user.uid}@users.popcornplay`).slice(0, 254),
+          username,
+          displayName,
+          avatarUrl: user.photoURL
+            ? user.photoURL.slice(0, 1000)
+            : CHARACTER_PRESETS[0].avatarUrl,
+          plan: 'free',
+          country: 'CI',
+          lang,
+          defaultVisibility: 'public',
+          defaultMicOn: true,
+          preferredSource: 'direct',
+          watchlistIds: [],
+        };
+
+        await setDoc(userRef, {
+          ...initialUserData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
         if (!active) return;
-        if (!snap.exists()) {
-          const displayName = (
-            user.displayName?.trim() ||
-            user.email?.split('@')[0] ||
-            'Membre PopcornPlay'
-          ).slice(0, 80);
-          const username = sanitizeUsername(user.displayName || user.email?.split('@')[0] || 'membre');
-          const initialUserData = {
-            uid: user.uid,
-            email: (user.email || `${user.uid}@users.popcornplay`).slice(0, 254),
-            username,
-            displayName,
-            avatarUrl: user.photoURL ? user.photoURL.slice(0, 1000) : CHARACTER_PRESETS[0].avatarUrl,
-            plan: 'free',
-            country: 'CI',
-            lang,
-            defaultVisibility: 'public',
-            defaultMicOn: true,
-            preferredSource: 'direct',
-            watchlistIds: [],
-          };
-          await setDoc(userRef, {
-            ...initialUserData,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          if (!active) return;
-          hydrateUserState(user.uid, initialUserData);
-        } else {
-          hydrateUserState(user.uid, snap.data());
-        }
-      } catch (error) {
-        if (!active || isAbortError(error)) return;
-        try {
-          handleFirestoreError(error, OperationType.WRITE, userPath);
-        } catch (wrapped) {
-          setAuthError(wrapped instanceof Error ? wrapped.message : 'Erreur Firestore');
-        }
-      } finally {
-        if (active) setAuthReady(true);
+
+        hydrateUserState(user.uid, initialUserData);
+      } else {
+        hydrateUserState(user.uid, snap.data());
       }
-    });
+    } catch (error) {
+      if (!active || isAbortError(error)) return;
+
+      try {
+        handleFirestoreError(error, OperationType.WRITE, userPath);
+      } catch (wrapped) {
+        setAuthError(
+          wrapped instanceof Error ? wrapped.message : 'Erreur Firestore'
+        );
+      }
+    } finally {
+      if (active) {
+        setAuthReady(true);
+      }
+    }
+  },
+  (error) => {
+    if (!active) return;
+
+    console.error(
+      '[PopcornPlay] Auth initialization failed:',
+      error
+    );
+
+    setAuthError(
+      error.message ||
+      'Impossible d’initialiser Firebase Authentication.'
+    );
+
+    setAuthUser(null);
+    setProfile(null);
+    setAuthReady(true);
+  }
+);
+
     return () => {
       active = false;
       unsub();
