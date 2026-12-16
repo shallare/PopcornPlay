@@ -170,10 +170,24 @@ async function startServer() {
           if (p.speaking) speakingUsers[p.userId] = true;
         }
 
+        let syncedPlayback = ch.playback ?? null;
+        if (syncedPlayback && syncedPlayback.status === 'playing' && syncedPlayback.updatedAt) {
+          const elapsedSec = Math.max(0, (Date.now() - syncedPlayback.updatedAt) / 1000);
+          const nextPos =
+            syncedPlayback.duration > 0
+              ? Math.min(syncedPlayback.duration, syncedPlayback.position + elapsedSec)
+              : syncedPlayback.position + elapsedSec;
+          syncedPlayback = {
+            ...syncedPlayback,
+            position: nextPos,
+            updatedAt: Date.now(),
+          };
+        }
+
         ws.send(
           JSON.stringify({
             type: 'room:sync',
-            playback: ch.playback ?? null,
+            playback: syncedPlayback,
             source: ch.source ?? null,
             speakingUsers,
           })
@@ -210,6 +224,26 @@ async function startServer() {
           { type: 'voice:speaking', userId: peerRef.peer.userId, speaking },
           ws
         );
+      } else if (type === 'playback:heartbeat' && msg.playback && typeof msg.playback === 'object') {
+        ch.playback = msg.playback as RoomChannel['playback'];
+      } else if (
+        type === 'webrtc:signal' &&
+        typeof msg.toUid === 'string' &&
+        typeof msg.kind === 'string'
+      ) {
+        const payloadStr = JSON.stringify({
+          type: 'webrtc:signal',
+          fromUid: peerRef.peer.userId,
+          toUid: msg.toUid,
+          kind: msg.kind,
+          payload: msg.payload,
+          sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : '',
+        });
+        for (const peer of ch.peers) {
+          if (peer.userId === msg.toUid && peer.ws.readyState === WebSocket.OPEN) {
+            peer.ws.send(payloadStr);
+          }
+        }
       } else if (type === 'room:leave') {
         leaveCurrentRoom(peerRef);
       }

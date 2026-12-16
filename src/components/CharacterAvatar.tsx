@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { resolveCharacterByAvatarUrl } from '../data/characters';
 
 interface CharacterAvatarProps {
-  avatarUrl?: string | null;
+  avatarUrl: string | null | undefined;
   displayName: string;
   size?: number;
   className?: string;
@@ -11,36 +11,35 @@ interface CharacterAvatarProps {
 export function CharacterAvatar({
   avatarUrl,
   displayName,
-  size = 28,
+  size = 40,
   className = '',
 }: CharacterAvatarProps) {
-  const preset = resolveCharacterByAvatarUrl(avatarUrl);
-  const resolvedSrc = preset?.avatarUrl ?? (avatarUrl && !avatarUrl.endsWith('.svg') ? avatarUrl : null);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const char = resolveCharacterByAvatarUrl(avatarUrl);
+  const resolvedSrc =
+    char?.thumbUrl ??
+    (avatarUrl && /^https?:\/\//i.test(avatarUrl) ? avatarUrl : null);
 
-  useEffect(() => {
-    setImgFailed(false);
-  }, [resolvedSrc]);
-
-  if (resolvedSrc && !imgFailed) {
+  if (resolvedSrc && !failed) {
     return (
       <img
         src={resolvedSrc}
-        alt={preset?.name ?? displayName}
-        referrerPolicy="no-referrer"
-        onError={() => setImgFailed(true)}
+        alt={char?.name ?? displayName}
+        width={size}
+        height={size}
+        onError={() => setFailed(true)}
         style={{ width: size, height: size }}
-        className={`rounded-full object-cover shrink-0 bg-[#140B0D] ${className}`}
+        className={`rounded-full object-cover bg-[#18131A] shrink-0 ${className}`}
       />
     );
   }
 
   return (
     <div
-      style={{ width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.42)) }}
-      className={`rounded-full bg-gradient-to-br from-[#8B1A26] to-[#4A0B12] text-[#F5DABF] font-display font-bold flex items-center justify-center shrink-0 ${className}`}
+      style={{ width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.42)) }}
+      className={`rounded-full bg-[#6C151E] text-[#F5DABF] font-bold flex items-center justify-center shrink-0 select-none ${className}`}
     >
-      {displayName.slice(0, 1).toUpperCase()}
+      {(displayName || '?').slice(0, 1).toUpperCase()}
     </div>
   );
 }

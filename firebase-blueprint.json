@@ -39,6 +39,111 @@
         "updatedAt"
       ]
     },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "PII-free public profile directory for username discovery, online presence, and room invites.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "usernameLower": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "plan": { "type": "string", "enum": ["free", "premium", "loge", "creator", "studio"] },
+        "online": { "type": "boolean" },
+        "currentRoomCode": { "type": "string", "maxLength": 16 },
+        "currentRoomTitle": { "type": "string", "maxLength": 180 },
+        "lastSeen": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "usernameLower",
+        "displayName",
+        "plan",
+        "online",
+        "lastSeen",
+        "updatedAt"
+      ]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Real user-to-user friend request delivered in the recipient notification bell.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "fromDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fromAvatarUrl": { "type": "string", "maxLength": 1000 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "toDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "fromUid",
+        "fromUsername",
+        "fromDisplayName",
+        "toUid",
+        "toUsername",
+        "toDisplayName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Confirmed bidirectional friendship between two authenticated PopcornPlay users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "users": { "type": "array" },
+        "uidA": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uidB": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "users", "uidA", "uidB", "createdAt", "updatedAt"]
+    },
+    "RoomInvite": {
+      "title": "RoomInvite",
+      "description": "Direct cinema room invitation sent to a friend, also granting entry to private rooms.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "roomCode": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9]+$" },
+        "roomTitle": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "fromDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "roomId",
+        "roomCode",
+        "roomTitle",
+        "visibility",
+        "fromUid",
+        "fromUsername",
+        "fromDisplayName",
+        "toUid",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "ContinueWatchingItem": {
       "title": "ContinueWatchingItem",
       "description": "User playback progress and saved viewing parameters for resuming a cinema room.",
@@ -229,6 +334,21 @@
         "updatedAt"
       ]
     },
+    "VoiceSignal": {
+      "title": "VoiceSignal",
+      "description": "Ephemeral WebRTC signaling message between seated cinema room participants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["offer", "answer", "ice", "voice-state"] },
+        "payload": { "type": "string", "minLength": 1, "maxLength": 16000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roomId", "fromUid", "toUid", "kind", "payload", "createdAt"]
+    },
     "ModerationReport": {
       "title": "ModerationReport",
       "description": "User moderation report submitted for a live cinema room.",
@@ -246,15 +366,31 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Owner-only user profile containing PII email, subscription tier, preferences, and watchlist IDs."
+      "description": "Owner-only user profile containing PII email, subscription tier, preferences, and watchlist IDs (plus platform admin)."
     },
     "/users/{userId}/continueWatching/{itemId}": {
       "schema": { "$ref": "#/entities/ContinueWatchingItem" },
-      "description": "Owner-only viewing history and resume settings."
+      "description": "Owner-only viewing history and resume settings (plus platform admin)."
+    },
+    "/publicProfiles/{profileUid}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "PII-free public profile directory for friend lookup, live online status, and room presence."
+    },
+    "/friendRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Real friend requests between verified PopcornPlay users."
+    },
+    "/friendships/{shipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Confirmed friendships between two users."
+    },
+    "/roomInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoomInvite" },
+      "description": "Direct cinema room invitations granting admission to friends."
     },
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/Room" },
-      "description": "Synchronized watch-party rooms. Public or host-owned rooms are listable; private rooms are readable only by host or admitted members."
+      "description": "Synchronized watch-party rooms. Public or host-owned rooms are listable; private rooms are readable by host, admitted/invited members, or platform admin."
     },
     "/roomCodes/{code}": {
       "schema": { "$ref": "#/entities/RoomCodeLookup" },
@@ -266,11 +402,15 @@
     },
     "/rooms/{roomId}/joinRequests/{requesterUid}": {
       "schema": { "$ref": "#/entities/JoinRequest" },
-      "description": "Access requests for private rooms; readable by requester or room host."
+      "description": "Access requests for private rooms; readable by requester, room host, or admin."
+    },
+    "/rooms/{roomId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/VoiceSignal" },
+      "description": "Ephemeral WebRTC signaling messages for room voice audio."
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/ModerationReport" },
-      "description": "Write-only moderation reports."
+      "description": "Write-only moderation reports (plus admin read)."
     }
   }
 }

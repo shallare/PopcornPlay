@@ -18,11 +18,12 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
-import { resolveCharacterByAvatarUrl } from '../data/characters';
+import { CHARACTER_PRESETS, resolveCharacterByAvatarUrl } from '../data/characters';
 import { PLAN_ORDER } from '../i18n';
 import { usePopcorn } from '../store/usePopcornStore';
 import type { PlanTier } from '../types';
 import { CharacterAvatar } from './CharacterAvatar';
+import { SketchfabLiveViewport } from './SketchfabViewport';
 
 const PLAN_ICONS: Record<PlanTier, React.ComponentType<{ className?: string }>> = {
   free: Ticket,
@@ -42,6 +43,7 @@ export function ProfileView() {
     mediaFiles,
     watchlistIds,
     friends,
+    isAdmin,
     lang,
     setPlan,
     updateProfile,
@@ -116,15 +118,29 @@ export function ProfileView() {
 
       {/* Identity Hero Card */}
       <div className="liquid-glass-card rounded-[22px] sm:rounded-[24px] p-4 sm:p-6 flex flex-col sm:flex-row items-center gap-4 sm:gap-6">
-        <div className="relative">
-          <div className="rounded-full p-0.5 ring-2 ring-[#F5DABF]/50 gold-glow">
-            <CharacterAvatar
-              avatarUrl={profile.avatar_url}
-              displayName={profile.display_name}
-              size={84}
-            />
-          </div>
-          <span className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-black text-[#F5DABF] flex items-center justify-center border border-[#F5DABF]/40">
+        <div className="relative shrink-0">
+          {activeCharacter ? (
+            <div className="rounded-[22px] p-0.5 ring-2 ring-[#F5DABF]/50 gold-glow overflow-hidden bg-[#120d11]">
+              <SketchfabLiveViewport
+                uid={activeCharacter.uid}
+                thumbUrl={activeCharacter.thumbUrl}
+                name={activeCharacter.name}
+                priority="high"
+                interactive
+                showMoveButton
+                className="w-32 h-32 sm:w-36 sm:h-36 rounded-[20px]"
+              />
+            </div>
+          ) : (
+            <div className="rounded-full p-0.5 ring-2 ring-[#F5DABF]/50 gold-glow">
+              <CharacterAvatar
+                avatarUrl={profile.avatar_url}
+                displayName={profile.display_name}
+                size={84}
+              />
+            </div>
+          )}
+          <span className="absolute -top-1.5 -left-1.5 w-8 h-8 rounded-full bg-black text-[#F5DABF] flex items-center justify-center border border-[#F5DABF]/40 z-20 pointer-events-none">
             <PlanIcon className="w-4 h-4" />
           </span>
         </div>
@@ -132,6 +148,12 @@ export function ProfileView() {
         <div className="flex-1 text-center sm:text-left space-y-1.5">
           <div className="flex items-center justify-center sm:justify-start gap-2.5 flex-wrap">
             <h2 className="font-display text-2xl font-bold text-white">{profile.display_name}</h2>
+            {isAdmin && (
+              <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-[#1C1410] text-[11px] font-extrabold inline-flex items-center gap-1">
+                <ShieldCheck className="w-3 h-3" />
+                Admin
+              </span>
+            )}
             <span className="px-2.5 py-0.5 rounded-full bg-[#6C151E]/80 text-[#F5DABF] text-[11px] font-bold">
               {t.plans[profile.plan].name}
             </span>
@@ -157,11 +179,11 @@ export function ProfileView() {
           <div className="pt-1 flex justify-center sm:justify-start">
             <button
               type="button"
-              onClick={() => setActiveTab('settings')}
+              onClick={() => setActiveTab('characters')}
               className="text-xs font-semibold text-[#F5DABF] hover:underline cursor-pointer inline-flex items-center gap-1"
             >
               <Sparkles className="w-3 h-3" />
-              <span>Changer de personnage 3D dans Paramètres</span>
+              <span>Explorer les {CHARACTER_PRESETS.length} personnages 3D</span>
             </button>
           </div>
         </div>

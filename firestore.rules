@@ -10,7 +10,7 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // Primitive Helpers (Zero-Trust, No Claims Trust)
+    // Primitive Helpers (Zero-Trust, Verified Email Admin)
     // ===============================================================
     function isSignedIn() {
       return request.auth != null;
@@ -20,12 +20,20 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'shallare19@gmail.com';
+    }
+
     function isOwner(uid) {
       return isVerified() && request.auth.uid == uid;
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCompoundId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidCode(code) {
@@ -57,8 +65,12 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
     }
 
+    function isInvitedToRoom(roomId) {
+      return exists(/databases/$(database)/documents/roomInvites/$(roomId + '__' + request.auth.uid));
+    }
+
     function isRoomHostOrCohost(roomId) {
-      return isRoomHost(roomId) || (
+      return isAdmin() || isRoomHost(roomId) || (
         isRoomMember(roomId)
         && get(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid)).data.role in ['host', 'cohost']
       );
@@ -79,7 +91,6 @@ service cloud.firestore {
           'preferredSource', 'watchlistIds', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.username is string && data.username.size() >= 2 && data.username.size() <= 64
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
@@ -92,6 +103,87 @@ service cloud.firestore {
         && data.preferredSource is string && data.preferredSource.size() >= 1 && data.preferredSource.size() <= 32
         && data.watchlistIds is list && data.watchlistIds.size() <= 200
         && (data.watchlistIds.size() == 0 || (data.watchlistIds[0] is string && data.watchlistIds[0].size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'username', 'usernameLower', 'displayName', 'avatarUrl',
+          'plan', 'online', 'currentRoomCode', 'currentRoomTitle', 'lastSeen', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'username', 'usernameLower', 'displayName', 'avatarUrl',
+          'plan', 'online', 'currentRoomCode', 'currentRoomTitle', 'lastSeen', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 64
+        && data.usernameLower is string && data.usernameLower.size() >= 2 && data.usernameLower.size() <= 64
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isOptionalString(data, 'avatarUrl', 1000)
+        && data.plan in ['free', 'premium', 'loge', 'creator', 'studio']
+        && data.online is bool
+        && isOptionalString(data, 'currentRoomCode', 16)
+        && isOptionalString(data, 'currentRoomTitle', 180)
+        && data.lastSeen is number && data.lastSeen >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendRequest(data) {
+      return data.keys().hasAll([
+          'id', 'fromUid', 'fromUsername', 'fromDisplayName', 'fromAvatarUrl',
+          'toUid', 'toUsername', 'toDisplayName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fromUid', 'fromUsername', 'fromDisplayName', 'fromAvatarUrl',
+          'toUid', 'toUsername', 'toDisplayName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidCompoundId(data.id)
+        && isValidId(data.fromUid)
+        && data.fromUsername is string && data.fromUsername.size() >= 1 && data.fromUsername.size() <= 64
+        && data.fromDisplayName is string && data.fromDisplayName.size() >= 1 && data.fromDisplayName.size() <= 80
+        && isOptionalString(data, 'fromAvatarUrl', 1000)
+        && isValidId(data.toUid)
+        && data.toUsername is string && data.toUsername.size() >= 1 && data.toUsername.size() <= 64
+        && data.toDisplayName is string && data.toDisplayName.size() >= 1 && data.toDisplayName.size() <= 80
+        && data.status in ['pending', 'accepted', 'declined']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendship(data) {
+      return data.keys().hasAll(['id', 'users', 'uidA', 'uidB', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'users', 'uidA', 'uidB', 'createdAt', 'updatedAt'])
+        && isValidCompoundId(data.id)
+        && isValidId(data.uidA)
+        && isValidId(data.uidB)
+        && data.uidA != data.uidB
+        && data.users is list && data.users.size() == 2
+        && data.users[0] is string && data.users[1] is string
+        && data.uidA in data.users && data.uidB in data.users
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomInvite(data) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'roomCode', 'roomTitle', 'visibility',
+          'fromUid', 'fromUsername', 'fromDisplayName', 'toUid', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'roomCode', 'roomTitle', 'visibility',
+          'fromUid', 'fromUsername', 'fromDisplayName', 'toUid', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidCompoundId(data.id)
+        && isValidId(data.roomId)
+        && isValidCode(data.roomCode)
+        && data.roomTitle is string && data.roomTitle.size() >= 1 && data.roomTitle.size() <= 180
+        && data.visibility in ['public', 'private']
+        && isValidId(data.fromUid)
+        && data.fromUsername is string && data.fromUsername.size() >= 1 && data.fromUsername.size() <= 64
+        && data.fromDisplayName is string && data.fromDisplayName.size() >= 1 && data.fromDisplayName.size() <= 80
+        && isValidId(data.toUid)
+        && data.status in ['pending', 'accepted', 'declined']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -113,7 +205,6 @@ service cloud.firestore {
         ])
         && isValidId(data.id)
         && isValidId(data.userId)
-        && data.userId == request.auth.uid
         && data.catalogId is string && data.catalogId.size() >= 1 && data.catalogId.size() <= 128
         && isOptionalString(data, 'roomCode', 16)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
@@ -247,6 +338,18 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidVoiceSignal(data) {
+      return data.keys().hasAll(['id', 'roomId', 'fromUid', 'toUid', 'kind', 'payload', 'createdAt'])
+        && data.keys().hasOnly(['id', 'roomId', 'fromUid', 'toUid', 'kind', 'payload', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && isValidId(data.fromUid)
+        && isValidId(data.toUid)
+        && data.kind in ['offer', 'answer', 'ice', 'voice-state']
+        && data.payload is string && data.payload.size() >= 1 && data.payload.size() <= 16000
+        && data.createdAt is timestamp;
+    }
+
     function isValidModerationReport(data) {
       return data.keys().hasAll(['id', 'roomId', 'reporterId', 'reason', 'createdAt'])
         && data.keys().hasOnly(['id', 'roomId', 'reporterId', 'reason', 'createdAt'])
@@ -262,76 +365,213 @@ service cloud.firestore {
     // Collection Rules
     // ===============================================================
 
-    // 1. Private User Profile (Owner-Only PII Isolation)
+    // 1. Private User Profile (Owner + Admin)
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow create: if isOwner(userId)
-        && isValidId(userId)
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
         && isValidUserProfile(incoming())
+        && incoming().uid == userId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isOwner(userId)
-        && isValidId(userId)
+      allow update: if isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'avatarUrl', 'country', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['lang', 'defaultVisibility', 'defaultMicOn', 'preferredSource', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['watchlistIds', 'updatedAt'])
+          isAdmin() || (
+            isOwner(userId) && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'avatarUrl', 'country', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['lang', 'defaultVisibility', 'defaultMicOn', 'preferredSource', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['watchlistIds', 'updatedAt'])
+            )
+          )
         );
-      allow delete: if false;
+      allow delete: if isAdmin();
 
-      // 2. User Continue Watching History (Owner-Only)
+      // 2. User Continue Watching History (Owner + Admin)
       match /continueWatching/{itemId} {
-        allow get: if isOwner(userId) && isValidId(userId) && isValidId(itemId);
-        allow list: if isOwner(userId) && isValidId(userId);
-        allow create: if isOwner(userId)
-          && isValidId(userId)
+        allow get: if isValidId(userId) && isValidId(itemId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId)
           && isValidId(itemId)
+          && (isOwner(userId) || isAdmin())
           && isValidContinueWatching(incoming())
           && incoming().id == itemId
+          && incoming().userId == userId
           && incoming().updatedAt == request.time;
-        allow update: if isOwner(userId)
-          && isValidId(userId)
+        allow update: if isValidId(userId)
           && isValidId(itemId)
+          && (isOwner(userId) || isAdmin())
           && isValidContinueWatching(incoming())
           && incoming().id == existing().id
           && incoming().userId == existing().userId
           && incoming().updatedAt == request.time;
-        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(itemId);
+        allow delete: if isValidId(userId) && isValidId(itemId) && (isOwner(userId) || isAdmin());
       }
+    }
+
+    // 2b. PII-Free Public Directory (Friend Search & Real-Time Online Presence)
+    match /publicProfiles/{profileUid} {
+      allow get: if isVerified() && isValidId(profileUid);
+      allow list: if isVerified();
+      allow create: if isValidId(profileUid)
+        && (isOwner(profileUid) || isAdmin())
+        && isValidPublicProfile(incoming())
+        && incoming().uid == profileUid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(profileUid)
+        && (isOwner(profileUid) || isAdmin())
+        && isValidPublicProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 2c. Real Friend Requests
+    match /friendRequests/{reqId} {
+      allow get: if isVerified()
+        && isValidCompoundId(reqId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isAdmin());
+      allow list: if isVerified()
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidCompoundId(reqId)
+        && isValidFriendRequest(incoming())
+        && incoming().id == reqId
+        && (incoming().fromUid == request.auth.uid || isAdmin())
+        && incoming().toUid != incoming().fromUid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidCompoundId(reqId)
+        && isValidFriendRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().toUid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status in ['accepted', 'declined']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidCompoundId(reqId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isAdmin());
+    }
+
+    // 2d. Confirmed Friendships
+    match /friendships/{shipId} {
+      allow get: if isVerified()
+        && isValidCompoundId(shipId)
+        && (request.auth.uid in existing().users || isAdmin());
+      allow list: if isVerified()
+        && (request.auth.uid in existing().users || isAdmin());
+      allow create: if isVerified()
+        && isValidCompoundId(shipId)
+        && isValidFriendship(incoming())
+        && incoming().id == shipId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            request.auth.uid in incoming().users
+            && (
+              exists(/databases/$(database)/documents/friendRequests/$(incoming().uidA + '__' + incoming().uidB)) ||
+              exists(/databases/$(database)/documents/friendRequests/$(incoming().uidB + '__' + incoming().uidA))
+            )
+          )
+        );
+      allow update: if isAdmin();
+      allow delete: if isVerified()
+        && isValidCompoundId(shipId)
+        && (request.auth.uid in existing().users || isAdmin());
+    }
+
+    // 2e. Direct Room Invites
+    match /roomInvites/{inviteId} {
+      allow get: if isVerified()
+        && isValidCompoundId(inviteId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isAdmin());
+      allow list: if isVerified()
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidCompoundId(inviteId)
+        && isValidRoomInvite(incoming())
+        && incoming().id == inviteId
+        && (incoming().fromUid == request.auth.uid || isAdmin())
+        && incoming().toUid != incoming().fromUid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/rooms/$(incoming().roomId));
+      allow update: if isVerified()
+        && isValidCompoundId(inviteId)
+        && isValidRoomInvite(incoming())
+        && incoming().id == existing().id
+        && incoming().roomId == existing().roomId
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().toUid == request.auth.uid
+            && incoming().status in ['accepted', 'declined']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) || (
+            existing().fromUid == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'roomCode', 'roomTitle', 'visibility', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidCompoundId(inviteId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isAdmin());
     }
 
     // 3. Synchronized Cinema Rooms
     match /rooms/{roomId} {
       allow get: if isVerified()
         && isValidId(roomId)
-        && (existing().visibility == 'public' || existing().hostId == request.auth.uid || isRoomMember(roomId));
+        && (
+          isAdmin()
+          || existing().visibility == 'public'
+          || existing().hostId == request.auth.uid
+          || isRoomMember(roomId)
+          || isInvitedToRoom(roomId)
+        );
       allow list: if isVerified()
-        && (existing().visibility == 'public' || existing().hostId == request.auth.uid);
+        && (isAdmin() || existing().visibility == 'public' || existing().hostId == request.auth.uid);
       allow create: if isVerified()
         && isValidId(roomId)
         && isValidRoom(incoming())
         && incoming().id == roomId
-        && incoming().hostId == request.auth.uid
+        && (incoming().hostId == request.auth.uid || isAdmin())
         && incoming().status in ['live', 'scheduled']
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(roomId)
         && isValidRoom(incoming())
-        && existing().status != 'ended'
-        && incoming().status in ['live', 'ended']
+        && (isAdmin() || existing().status != 'ended')
+        && incoming().status in ['live', 'ended', 'scheduled']
         && incoming().id == existing().id
         && incoming().code == existing().code
         && incoming().hostId == existing().hostId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
+          isAdmin() ||
           (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'playbackStatus', 'playbackPosition', 'playbackDuration', 'playbackUpdatedAt', 'updatedAt'
           ])) ||
@@ -342,26 +582,30 @@ service cloud.firestore {
             'status', 'capacity', 'title', 'visibility', 'updatedAt'
           ]))
         );
-      allow delete: if isVerified() && isValidId(roomId) && existing().hostId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(roomId) && (existing().hostId == request.auth.uid || isAdmin());
 
-      // 4. Room Participants Subcollection (Master Gate to /rooms/{roomId})
+      // 4. Room Participants Subcollection
       match /members/{memberUid} {
         allow get: if isVerified()
           && isValidId(roomId)
           && isValidId(memberUid)
           && exists(/databases/$(database)/documents/rooms/$(roomId))
           && (
-            get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility == 'public'
+            isAdmin()
+            || get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility == 'public'
             || get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
             || isRoomMember(roomId)
+            || isInvitedToRoom(roomId)
           );
         allow list: if isVerified()
           && isValidId(roomId)
           && exists(/databases/$(database)/documents/rooms/$(roomId))
           && (
-            get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility == 'public'
+            isAdmin()
+            || get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility == 'public'
             || get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
             || isRoomMember(roomId)
+            || isInvitedToRoom(roomId)
           );
         allow create: if isVerified()
           && isValidId(roomId)
@@ -374,6 +618,8 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/rooms/$(roomId)).data.status != 'ended'
           && incoming().seatIndex < get(/databases/$(database)/documents/rooms/$(roomId)).data.capacity
           && (
+            // Platform Admin entering any room
+            isAdmin() ||
             // Host joining own room as host
             (
               memberUid == request.auth.uid
@@ -384,6 +630,13 @@ service cloud.firestore {
             (
               memberUid == request.auth.uid
               && get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility == 'public'
+              && incoming().role == 'viewer'
+              && incoming().micMutedByHost == false
+            ) ||
+            // Invited friend joining private/public room directly
+            (
+              memberUid == request.auth.uid
+              && isInvitedToRoom(roomId)
               && incoming().role == 'viewer'
               && incoming().micMutedByHost == false
             ) ||
@@ -406,6 +659,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().seatIndex < get(/databases/$(database)/documents/rooms/$(roomId)).data.capacity
           && (
+            isAdmin() ||
             // Participant updating own seat, mic, or character avatar (blocked if host muted them)
             (
               memberUid == request.auth.uid
@@ -434,7 +688,8 @@ service cloud.firestore {
           && isValidId(memberUid)
           && exists(/databases/$(database)/documents/rooms/$(roomId))
           && (
-            (memberUid == request.auth.uid && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId != request.auth.uid)
+            isAdmin()
+            || (memberUid == request.auth.uid && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId != request.auth.uid)
             || get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
           );
       }
@@ -444,10 +699,10 @@ service cloud.firestore {
         allow get: if isVerified()
           && isValidId(roomId)
           && isValidId(requesterUid)
-          && (requesterUid == request.auth.uid || isRoomHost(roomId));
+          && (requesterUid == request.auth.uid || isRoomHost(roomId) || isAdmin());
         allow list: if isVerified()
           && isValidId(roomId)
-          && isRoomHost(roomId);
+          && (isRoomHost(roomId) || isAdmin());
         allow create: if isVerified()
           && isValidId(roomId)
           && isValidId(requesterUid)
@@ -465,7 +720,7 @@ service cloud.firestore {
           && isValidId(roomId)
           && isValidId(requesterUid)
           && isValidJoinRequest(incoming())
-          && isRoomHost(roomId)
+          && (isRoomHost(roomId) || isAdmin())
           && existing().status == 'pending'
           && incoming().status in ['accepted', 'declined']
           && incoming().id == existing().id
@@ -478,36 +733,62 @@ service cloud.firestore {
         allow delete: if isVerified()
           && isValidId(roomId)
           && isValidId(requesterUid)
-          && (requesterUid == request.auth.uid || isRoomHost(roomId));
+          && (requesterUid == request.auth.uid || isRoomHost(roomId) || isAdmin());
+      }
+
+      // 5b. Ephemeral WebRTC Voice Audio Signaling
+      match /signals/{signalId} {
+        allow get: if isVerified()
+          && isValidId(roomId)
+          && isValidId(signalId)
+          && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid || isAdmin());
+        allow list: if isVerified()
+          && isValidId(roomId)
+          && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid || isAdmin());
+        allow create: if isVerified()
+          && isValidId(roomId)
+          && isValidId(signalId)
+          && isValidVoiceSignal(incoming())
+          && incoming().id == signalId
+          && incoming().roomId == roomId
+          && incoming().fromUid == request.auth.uid
+          && (isRoomMember(roomId) || isRoomHost(roomId) || isAdmin())
+          && incoming().createdAt == request.time;
+        allow delete: if isVerified()
+          && isValidId(roomId)
+          && isValidId(signalId)
+          && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid || isAdmin());
       }
     }
 
     // 6. Code-to-Room Lookup Index (Get-only, no listing)
     match /roomCodes/{code} {
       allow get: if isVerified() && isValidCode(code);
+      allow list: if isAdmin();
       allow create: if isVerified()
         && isValidCode(code)
         && isValidRoomCodeLookup(incoming())
         && incoming().code == code
-        && incoming().hostId == request.auth.uid
+        && (incoming().hostId == request.auth.uid || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && existsAfter(/databases/$(database)/documents/rooms/$(incoming().roomId));
       allow update: if isVerified()
         && isValidCode(code)
         && isValidRoomCodeLookup(incoming())
-        && existing().hostId == request.auth.uid
+        && (existing().hostId == request.auth.uid || isAdmin())
         && incoming().code == existing().code
         && incoming().roomId == existing().roomId
         && incoming().hostId == existing().hostId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'capacity', 'visibility', 'title', 'updatedAt']);
-      allow delete: if isVerified() && isValidCode(code) && existing().hostId == request.auth.uid;
+      allow delete: if isVerified() && isValidCode(code) && (existing().hostId == request.auth.uid || isAdmin());
     }
 
-    // 7. Moderation Reports (Write-Only)
+    // 7. Moderation Reports (Write-Only for users, Readable by Admin)
     match /reports/{reportId} {
+      allow get, list: if isAdmin();
       allow create: if isVerified()
         && isValidId(reportId)
         && isValidModerationReport(incoming())

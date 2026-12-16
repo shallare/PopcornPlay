@@ -9,13 +9,14 @@ import {
   KeyRound,
   Loader2,
   Plus,
-  Search,
   Settings,
+  Users,
   X,
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
-import { Ambient, AnimatedLogo, Logo } from './components/Brand';
+import { Ambient, AnimatedLogo } from './components/Brand';
 import { CharacterAvatar } from './components/CharacterAvatar';
+import { CharactersGalleryView } from './components/CharactersGalleryView';
 import { CinemaRoom } from './components/CinemaRoom';
 import { CreateRoomView } from './components/CreateRoomView';
 import { CustomCursor } from './components/CustomCursor';
@@ -44,7 +45,6 @@ function AppShell() {
     setActiveTab,
     activeRoomCode,
     joinRoom,
-    searchQuery,
     setSearchQuery,
     homeFilter,
     setHomeFilter,
@@ -52,12 +52,15 @@ function AppShell() {
     setSelectedPlatform,
     joinRequests,
     respondJoinRequest,
+    incomingFriendRequests,
+    respondFriendRequest,
+    roomInvites,
+    respondRoomInvite,
     rooms,
   } = usePopcorn();
   const [joinOpen, setJoinOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [catOpen, setCatOpen] = useState(false);
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [prefilledCatalog, setPrefilledCatalog] = useState<CatalogItem | null>(null);
   const catMenuRef = useRef<HTMLDivElement>(null);
   const mobileCatMenuRef = useRef<HTMLDivElement>(null);
@@ -125,7 +128,11 @@ function AppShell() {
   ];
 
   const scheduledRooms = rooms.filter((r) => r.status === 'scheduled');
-  const pendingCount = joinRequests.length + scheduledRooms.length;
+  const pendingCount =
+    joinRequests.length +
+    incomingFriendRequests.length +
+    roomInvites.length +
+    scheduledRooms.length;
 
   const isTopHomeActive =
     activeTab === 'feed' && homeFilter === 'home' && selectedPlatform === 'ALL';
@@ -177,7 +184,7 @@ function AppShell() {
           {/* Seamless Top Header Bar (No split line) */}
           <header className="shrink-0 z-30 pt-safe">
             <div className="px-3.5 sm:px-5 h-14 flex items-center justify-between gap-2 sm:gap-3">
-              {/* Left: Logo + Desktop Search Pill */}
+              {/* Left: Brand Logo */}
               <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink-0">
                 <button
                   onClick={() => {
@@ -196,31 +203,6 @@ function AppShell() {
                     draggable={false}
                   />
                 </button>
-
-                <div className="hidden md:flex glass-clear rounded-full px-3 py-1.5 items-center gap-2 w-[185px] lg:w-[205px]">
-                  <Search className="w-3.5 h-3.5 text-white/75 shrink-0" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && searchQuery.trim()) {
-                        setActiveTab('explore');
-                      }
-                    }}
-                    placeholder={t.auth.searchPlaceholder}
-                    className="w-full bg-transparent text-xs text-white placeholder:text-white/60 focus:outline-none"
-                  />
-                  {searchQuery && (
-                    <button
-                      onClick={() => setSearchQuery('')}
-                      aria-label={t.common.close}
-                      className="text-white/70 hover:text-white cursor-pointer shrink-0"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
               </div>
 
               {/* Center Web Navbar: strictly Home · Séries · Animations · Catégories (streaming platforms) */}
@@ -331,20 +313,8 @@ function AppShell() {
                 </div>
               </nav>
 
-              {/* Right Corner: Mobile Search Toggle + Join Code + Notifications + Profile Pill */}
+              {/* Right Corner: Join Code + Notifications + Profile Pill */}
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
-                <button
-                  onClick={() => setMobileSearchOpen((v) => !v)}
-                  title={t.auth.searchPlaceholder}
-                  aria-label={t.auth.searchPlaceholder}
-                  className={`md:hidden w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                    mobileSearchOpen || searchQuery
-                      ? 'bg-[#6C151E] text-[#F5DABF]'
-                      : 'glass-clear text-white hover:bg-white/25'
-                  }`}
-                >
-                  <Search className="w-4 h-4" />
-                </button>
 
                 <button
                   onClick={() => setJoinOpen(true)}
@@ -394,11 +364,11 @@ function AppShell() {
                   <ChevronDown className="w-3 h-3 text-white/75 hidden sm:block" />
                 </button>
 
-                {/* Notifications / Requests Popover */}
+                {/* Notifications / Friend Requests / Room Invites Popover */}
                 {notifOpen && (
-                  <div className="absolute right-0 top-11 w-[min(18rem,calc(100vw-24px))] liquid-glass-dock rounded-[20px] p-4 space-y-3 z-50">
+                  <div className="absolute right-0 top-11 w-[min(20rem,calc(100vw-24px))] liquid-glass-dock rounded-[20px] p-4 space-y-3 z-50">
                     <div className="flex items-center justify-between">
-                      <p className="text-xs font-bold text-white">{t.cinema.requestsTitle}</p>
+                      <p className="text-xs font-bold text-white">Notifications & Demandes</p>
                       <button
                         onClick={() => setNotifOpen(false)}
                         className="w-7 h-7 rounded-full hover:bg-white/10 text-white/70 hover:text-white flex items-center justify-center cursor-pointer"
@@ -408,10 +378,86 @@ function AppShell() {
                       </button>
                     </div>
 
-                    {joinRequests.length === 0 && scheduledRooms.length === 0 ? (
+                    {incomingFriendRequests.length === 0 &&
+                    roomInvites.length === 0 &&
+                    joinRequests.length === 0 &&
+                    scheduledRooms.length === 0 ? (
                       <p className="text-xs text-white/70">{t.cinema.requestsEmpty}</p>
                     ) : (
-                      <div className="space-y-2 max-h-56 overflow-y-auto no-scrollbar">
+                      <div className="space-y-2.5 max-h-72 overflow-y-auto no-scrollbar">
+                        {roomInvites.map((inv) => (
+                          <div
+                            key={inv.id}
+                            className="glass-clear rounded-xl p-2.5 space-y-2 border border-[#F5DABF]/25"
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <CharacterAvatar
+                                avatarUrl={null}
+                                displayName={inv.fromDisplayName}
+                                size={30}
+                                className="ring-1 ring-[#F5DABF]/45 shrink-0"
+                              />
+                              <div className="flex-1 min-w-0">
+                                <p className="text-xs font-bold text-white truncate">
+                                  {inv.fromDisplayName} t’invite en salle
+                                </p>
+                                <p className="text-[11px] text-[#F5DABF] truncate">
+                                  {inv.roomTitle} · {inv.roomCode}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                onClick={() => {
+                                  setNotifOpen(false);
+                                  void respondRoomInvite(inv.id, true);
+                                }}
+                                className="flex-1 py-1.5 px-2.5 rounded-lg bg-[#6C151E] hover:brightness-110 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Rejoindre
+                              </button>
+                              <button
+                                onClick={() => void respondRoomInvite(inv.id, false)}
+                                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 text-[11px] font-semibold cursor-pointer"
+                              >
+                                Refuser
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+
+                        {incomingFriendRequests.map((fr) => (
+                          <div key={fr.id} className="glass-clear rounded-xl p-2.5 flex items-center gap-2.5">
+                            <CharacterAvatar
+                              avatarUrl={fr.fromAvatarUrl}
+                              displayName={fr.fromDisplayName}
+                              size={30}
+                              className="ring-1 ring-white/25 shrink-0"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <p className="text-xs font-bold text-white truncate">{fr.fromDisplayName}</p>
+                              <p className="text-[11px] text-white/70 truncate flex items-center gap-1">
+                                <Users className="w-3 h-3 text-[#F5DABF] shrink-0" />
+                                <span className="truncate">Demande d’ami · @{fr.fromUsername}</span>
+                              </p>
+                            </div>
+                            <button
+                              onClick={() => void respondFriendRequest(fr.id, false)}
+                              className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer shrink-0"
+                              aria-label={t.common.cancel}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                            <button
+                              onClick={() => void respondFriendRequest(fr.id, true)}
+                              className="w-7 h-7 rounded-full bg-[#6C151E] text-white flex items-center justify-center cursor-pointer shrink-0"
+                              aria-label="Accepter"
+                            >
+                              <Check className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+
                         {joinRequests.map((req) => (
                           <div key={req.id} className="glass-clear rounded-xl p-2.5 flex items-center gap-2.5">
                             <div className="w-7 h-7 rounded-full bg-[#F5DABF] text-[#6C151E] text-xs font-bold flex items-center justify-center shrink-0">
@@ -458,45 +504,6 @@ function AppShell() {
                 )}
               </div>
             </div>
-
-            {/* Mobile Expandable Search Row */}
-            {(mobileSearchOpen || searchQuery.trim().length > 0) && (
-              <div className="md:hidden px-3.5 pb-2.5">
-                <div className="glass-clear rounded-full px-3.5 h-10 flex items-center gap-2">
-                  <Search className="w-4 h-4 text-white/75 shrink-0" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && searchQuery.trim()) {
-                        setActiveTab('explore');
-                        setMobileSearchOpen(false);
-                      }
-                    }}
-                    placeholder={t.auth.searchPlaceholder}
-                    className="w-full bg-transparent text-xs text-white placeholder:text-white/60 focus:outline-none"
-                  />
-                  {searchQuery ? (
-                    <button
-                      onClick={() => setSearchQuery('')}
-                      aria-label={t.common.close}
-                      className="w-7 h-7 rounded-full bg-white/10 text-white/80 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => setMobileSearchOpen(false)}
-                      aria-label={t.common.close}
-                      className="w-7 h-7 rounded-full text-white/65 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
 
             {/* Mobile Quick Feed Filter Strip (Accueil · Séries · Animations · Plateformes) */}
             {activeTab === 'feed' && (
@@ -618,6 +625,7 @@ function AppShell() {
               )}
               {activeTab === 'library' && <LibraryView />}
               {activeTab === 'settings' && <SettingsView />}
+              {activeTab === 'characters' && <CharactersGalleryView />}
               {activeTab === 'profile' && <ProfileView />}
             </main>
           )}

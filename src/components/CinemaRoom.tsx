@@ -26,7 +26,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   UserCheck,
   UserPlus,
   Users,
@@ -35,12 +34,20 @@ import {
   X,
 } from 'lucide-react';
 import { resolveCharacterByAvatarUrl } from '../data/characters';
+import { useRoomVoice } from '../hooks/useRoomVoice';
 import { hasPlan, planCapacity } from '../i18n';
 import { usePopcorn } from '../store/usePopcornStore';
-import type { AudioMode, ReactionBurst, ReactionType, ResolvedSourceOption, RoomMember } from '../types';
+import type {
+  AudioMode,
+  ReactionBurst,
+  ReactionType,
+  ResolvedSourceOption,
+  RoomMember,
+} from '../types';
 import { Ambient, Emoji3D, formatTime } from './Brand';
 import { CharacterAvatar } from './CharacterAvatar';
 import { CinemaSeats3D } from './CinemaSeats3D';
+import { SketchfabLiveViewport } from './SketchfabViewport';
 
 const REACTIONS: { type: ReactionType; minPlan?: 'loge' }[] = [
   { type: 'popcorn' },
@@ -63,6 +70,9 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const {
     t,
     profile,
+    isAdmin,
+    friends,
+    inviteFriendToRoom,
     rooms,
     catalog,
     joinRequests,
@@ -97,6 +107,8 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const [listenSheetOpen, setListenSheetOpen] = useState(false);
   const [capacityOpen, setCapacityOpen] = useState(false);
   const [requestsOpen, setRequestsOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [invitedFriendMap, setInvitedFriendMap] = useState<Record<string, boolean>>({});
   const [selectedMember, setSelectedMember] = useState<RoomMember | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportSent, setReportSent] = useState(false);
@@ -125,12 +137,6 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const [selectedQuality, setSelectedQuality] = useState<'1080p' | '720p' | '480p'>(preferredQuality);
   const [adBlockEnabled, setAdBlockEnabled] = useState(true);
   const [blockedAdsCount, setBlockedAdsCount] = useState(0);
-  const [sketchfabModal, setSketchfabModal] = useState<{
-    name: string;
-    author: string;
-    embedUrl: string;
-    sketchfabUrl: string;
-  } | null>(null);
   const pendingQualitySeekRef = useRef<{ time: number; shouldPlay: boolean } | null>(null);
   const initializedVideoUrlRef = useRef<string | null>(null);
   const lastAppliedSyncTsRef = useRef<number>(room?.playback_state.updatedAt ?? 0);
@@ -141,7 +147,6 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const [bursts, setBursts] = useState<ReactionBurst[]>([]);
   const [speakingMap, setSpeakingMap] = useState<Record<string, boolean>>({});
   const wsRef = useRef<WebSocket | null>(null);
-  const mySpeakingRef = useRef(false);
   const isControllerRef = useRef(false);
   const roomRef = useRef(room);
   roomRef.current = room;
@@ -155,6 +160,20 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   playbackPosRef.current = currentTime;
   const playbackDurRef = useRef(duration);
   playbackDurRef.current = duration;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const lastIframeSyncBroadcastAtRef = useRef(0);
+  const broadcastPlaybackRef = useRef<
+    (patch: { status?: 'playing' | 'paused'; position?: number; duration?: number }) => void
+  >(() => {});
+  const handleWsSignalRef = useRef<
+    (
+      fromUid: string,
+      kind: 'offer' | 'answer' | 'ice',
+      rawPayload: unknown,
+      remoteSessionId?: string
+    ) => Promise<void>
+  >(async () => {});
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -170,15 +189,29 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  const computeCompensatedPos = useCallback(
+    (pb: { status?: 'playing' | 'paused'; position?: number; duration?: number; updatedAt?: number }) => {
+      if (typeof pb.position !== 'number') return undefined;
+      if (pb.status === 'playing' && typeof pb.updatedAt === 'number' && pb.updatedAt > 0) {
+        const elapsed = Math.max(0, Math.min(10_800, (Date.now() - pb.updatedAt) / 1000));
+        const raw = pb.position + elapsed;
+        return typeof pb.duration === 'number' && pb.duration > 0 ? Math.min(pb.duration, raw) : raw;
+      }
+      return pb.position;
+    },
+    []
+  );
+
   const applyRemotePlayback = useCallback(
-    (pb: { status?: 'playing' | 'paused'; position?: number; duration?: number }) => {
+    (pb: { status?: 'playing' | 'paused'; position?: number; duration?: number; updatedAt?: number }) => {
       if (!pb) return;
       if (typeof pb.duration === 'number' && pb.duration > 0) setDuration(pb.duration);
-      if (typeof pb.position === 'number') {
-        setCurrentTime(pb.position);
+      const targetPos = computeCompensatedPos(pb);
+      if (typeof targetPos === 'number') {
+        setCurrentTime(targetPos);
         const vid = videoRef.current;
-        if (vid && Math.abs(vid.currentTime - pb.position) > 1.5) {
-          vid.currentTime = pb.position;
+        if (vid && Math.abs(vid.currentTime - targetPos) > 1.3) {
+          vid.currentTime = targetPos;
         }
       }
       const activeUrl = roomRef.current?.source_url || '';
@@ -190,16 +223,16 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         if (vid && vid.paused) void vid.play().catch(() => {});
         if (activeUrl.startsWith('/vl/')) {
           iframeRef.current?.contentWindow?.postMessage({ type: 'POPCORN_CTRL', action: 'play' }, '*');
-          if (typeof pb.position === 'number') {
+          if (typeof targetPos === 'number') {
             iframeRef.current?.contentWindow?.postMessage(
-              { type: 'POPCORN_CTRL', action: 'seek', value: pb.position },
+              { type: 'POPCORN_CTRL', action: 'seek', value: targetPos },
               '*'
             );
           }
         } else if (isCineflixUrl) {
-          if (typeof pb.position === 'number') {
+          if (typeof targetPos === 'number') {
             iframeRef.current?.contentWindow?.postMessage(
-              { source: 'cineflix-embed', version: 1, command: 'seek', value: pb.position },
+              { source: 'cineflix-embed', version: 1, command: 'seek', value: targetPos },
               'https://cineflix.click'
             );
           }
@@ -208,6 +241,12 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             'https://cineflix.click'
           );
         } else if (activeUrl.includes('youtube.com') || activeUrl.includes('youtu.be')) {
+          if (typeof targetPos === 'number') {
+            iframeRef.current?.contentWindow?.postMessage(
+              JSON.stringify({ event: 'command', func: 'seekTo', args: [targetPos, true] }),
+              '*'
+            );
+          }
           iframeRef.current?.contentWindow?.postMessage(
             JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
             '*'
@@ -219,37 +258,55 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         if (vid && !vid.paused) vid.pause();
         if (activeUrl.startsWith('/vl/')) {
           iframeRef.current?.contentWindow?.postMessage({ type: 'POPCORN_CTRL', action: 'pause' }, '*');
+          if (typeof targetPos === 'number') {
+            iframeRef.current?.contentWindow?.postMessage(
+              { type: 'POPCORN_CTRL', action: 'seek', value: targetPos },
+              '*'
+            );
+          }
         } else if (isCineflixUrl) {
+          if (typeof targetPos === 'number') {
+            iframeRef.current?.contentWindow?.postMessage(
+              { source: 'cineflix-embed', version: 1, command: 'seek', value: targetPos },
+              'https://cineflix.click'
+            );
+          }
           iframeRef.current?.contentWindow?.postMessage(
             { source: 'cineflix-embed', version: 1, command: 'pause' },
             'https://cineflix.click'
           );
         } else if (activeUrl.includes('youtube.com') || activeUrl.includes('youtu.be')) {
+          if (typeof targetPos === 'number') {
+            iframeRef.current?.contentWindow?.postMessage(
+              JSON.stringify({ event: 'command', func: 'seekTo', args: [targetPos, true] }),
+              '*'
+            );
+          }
           iframeRef.current?.contentWindow?.postMessage(
             JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }),
             '*'
           );
         }
-      } else if (typeof pb.position === 'number') {
+      } else if (typeof targetPos === 'number') {
         if (activeUrl.startsWith('/vl/')) {
           iframeRef.current?.contentWindow?.postMessage(
-            { type: 'POPCORN_CTRL', action: 'seek', value: pb.position },
+            { type: 'POPCORN_CTRL', action: 'seek', value: targetPos },
             '*'
           );
         } else if (isCineflixUrl) {
           iframeRef.current?.contentWindow?.postMessage(
-            { source: 'cineflix-embed', version: 1, command: 'seek', value: pb.position },
+            { source: 'cineflix-embed', version: 1, command: 'seek', value: targetPos },
             'https://cineflix.click'
           );
         } else if (activeUrl.includes('youtube.com') || activeUrl.includes('youtu.be')) {
           iframeRef.current?.contentWindow?.postMessage(
-            JSON.stringify({ event: 'command', func: 'seekTo', args: [pb.position, true] }),
+            JSON.stringify({ event: 'command', func: 'seekTo', args: [targetPos, true] }),
             '*'
           );
         }
       }
     },
-    []
+    [computeCompensatedPos]
   );
 
   // Real-time WebSocket room connection (when Node server provides /ws; cleanly falls back to Firestore on Vercel)
@@ -307,6 +364,17 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           setBursts((prev) => [...prev.slice(-24), msg.burst]);
         } else if (msg.type === 'voice:speaking' && typeof msg.userId === 'string') {
           setSpeakingMap((prev) => ({ ...prev, [msg.userId]: Boolean(msg.speaking) }));
+        } else if (
+          msg.type === 'webrtc:signal' &&
+          typeof msg.fromUid === 'string' &&
+          typeof msg.kind === 'string'
+        ) {
+          void handleWsSignalRef.current(
+            msg.fromUid,
+            msg.kind as 'offer' | 'answer' | 'ice',
+            msg.payload,
+            typeof msg.sessionId === 'string' ? msg.sessionId : undefined
+          );
         }
       } catch {
         // ignore malformed ws message
@@ -336,85 +404,75 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     applyRemotePlayback(pb);
   }, [room?.playback_state?.updatedAt, room?.playback_state?.status, room?.playback_state?.position, applyRemotePlayback]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Real Web Audio API microphone energy detection when user's mic is unmuted
+  // Host periodic playback heartbeat to keep late joiners & viewers continuously in sync
+  useEffect(() => {
+    const rid = room?.id;
+    const code = room?.code;
+    if (!rid || !code) return;
+    const timer = window.setInterval(() => {
+      if (!isControllerRef.current) return;
+      const vid = videoRef.current;
+      const pos = vid && Number.isFinite(vid.currentTime) ? vid.currentTime : playbackPosRef.current;
+      const dur = vid && Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : playbackDurRef.current;
+      const pb = {
+        status: isPlayingRef.current ? ('playing' as const) : ('paused' as const),
+        position: pos,
+        duration: dur,
+        updatedAt: Date.now(),
+      };
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'playback:heartbeat',
+            roomCode: code,
+            playback: pb,
+          })
+        );
+      }
+      if (isPlayingRef.current) {
+        updatePlayback(rid, pb);
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [room?.id, room?.code, updatePlayback]);
+
+  // Real WebRTC Voice Audio Mesh across seated room participants
   const myRoomMember = room?.members.find((m) => m.user_id === profile?.id);
   const myMicActive = !!myRoomMember?.mic_enabled && !myRoomMember?.mic_muted_by_host;
+  const seatedMembersForVoice = useMemo(
+    () => room?.members.filter((m) => m.status === 'seated') ?? [],
+    [room?.members]
+  );
+
+  const {
+    voiceSpeakingMap,
+    micPermissionDenied,
+    autoplayBlocked,
+    retryAudioPlayback,
+    handleWsSignal,
+  } = useRoomVoice({
+    roomId: room?.id,
+    roomCode: room?.code,
+    myUserId: profile?.id,
+    seated: seatedMembersForVoice,
+    myMicEnabled: myMicActive,
+    deafened,
+    audioMode,
+    audioTargets,
+    wsRef,
+  });
+  handleWsSignalRef.current = handleWsSignal;
 
   useEffect(() => {
-    const uid = profile?.id;
-    const code = room?.code;
-    if (!uid || !code || !myMicActive) {
-      if (mySpeakingRef.current) {
-        mySpeakingRef.current = false;
-        setSpeakingMap((prev) => ({ ...prev, [uid || '']: false }));
-        if (wsRef.current?.readyState === WebSocket.OPEN && code) {
-          wsRef.current.send(JSON.stringify({ type: 'voice:speaking', roomCode: code, speaking: false }));
-        }
-      }
-      return;
+    if (micPermissionDenied && myMicActive) {
+      showToast('Autorisez l’accès au microphone dans votre navigateur pour parler.');
     }
+  }, [micPermissionDenied, myMicActive, showToast]);
 
-    let cancelled = false;
-    let stream: MediaStream | null = null;
-    let audioCtx: AudioContext | null = null;
-    let timer: number | null = null;
-
-    navigator.mediaDevices
-      ?.getUserMedia({ audio: true })
-      .then((s) => {
-        if (cancelled) {
-          s.getTracks().forEach((tr) => tr.stop());
-          return;
-        }
-        stream = s;
-        const AudioCtx =
-          window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        audioCtx = new AudioCtx();
-        const source = audioCtx.createMediaStreamSource(s);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 256;
-        source.connect(analyser);
-        const data = new Uint8Array(analyser.frequencyBinCount);
-
-        timer = window.setInterval(() => {
-          analyser.getByteTimeDomainData(data);
-          let sum = 0;
-          for (let i = 0; i < data.length; i++) {
-            const norm = (data[i] - 128) / 128;
-            sum += norm * norm;
-          }
-          const rms = Math.sqrt(sum / data.length);
-          const speaking = rms > 0.032;
-          if (speaking !== mySpeakingRef.current) {
-            mySpeakingRef.current = speaking;
-            setSpeakingMap((prev) => ({ ...prev, [uid]: speaking }));
-            if (wsRef.current?.readyState === WebSocket.OPEN) {
-              wsRef.current.send(
-                JSON.stringify({ type: 'voice:speaking', roomCode: code, speaking })
-              );
-            }
-          }
-        }, 160);
-      })
-      .catch(() => {
-        // Microphone permission not granted; stay quiet cleanly
-      });
-
-    return () => {
-      cancelled = true;
-      if (timer !== null) window.clearInterval(timer);
-      if (audioCtx) void audioCtx.close().catch(() => {});
-      if (stream) stream.getTracks().forEach((tr) => tr.stop());
-      if (mySpeakingRef.current) {
-        mySpeakingRef.current = false;
-        setSpeakingMap((prev) => ({ ...prev, [uid]: false }));
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'voice:speaking', roomCode: code, speaking: false }));
-        }
-      }
-    };
-  }, [myMicActive, profile?.id, room?.code]);
+  const combinedSpeakingMap = useMemo(
+    () => ({ ...speakingMap, ...voiceSpeakingMap }),
+    [speakingMap, voiceSpeakingMap]
+  );
 
   // Clean expired reaction bursts
   useEffect(() => {
@@ -582,8 +640,32 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           }
         } else if (ev === 'play' || ev === 'playing') {
           setIsPlaying(true);
+          if (isControllerRef.current && roomRef.current?.playback_state.status !== 'playing') {
+            lastIframeSyncBroadcastAtRef.current = Date.now();
+            broadcastPlaybackRef.current({
+              status: 'playing',
+              position: d.currentTime ?? playbackPosRef.current,
+              duration: d.duration ?? playbackDurRef.current,
+            });
+          }
         } else if (ev === 'pause') {
           setIsPlaying(false);
+          if (isControllerRef.current && roomRef.current?.playback_state.status !== 'paused') {
+            lastIframeSyncBroadcastAtRef.current = Date.now();
+            broadcastPlaybackRef.current({
+              status: 'paused',
+              position: d.currentTime ?? playbackPosRef.current,
+              duration: d.duration ?? playbackDurRef.current,
+            });
+          }
+        } else if (ev === 'seeked') {
+          if (isControllerRef.current && typeof d.currentTime === 'number') {
+            lastIframeSyncBroadcastAtRef.current = Date.now();
+            broadcastPlaybackRef.current({
+              position: d.currentTime,
+              duration: d.duration ?? playbackDurRef.current,
+            });
+          }
         } else if (ev === 'ended') {
           setIsPlaying(false);
           setEndingLeft(120);
@@ -603,6 +685,14 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
       if (payload.type === 'POPCORN_ADBLOCK') {
         setBlockedAdsCount((prev) => Math.max(prev + 1, Number(payload.count) || prev + 1));
       } else if (payload.type === 'POPCORN_STATE') {
+        const nextDur =
+          typeof payload.duration === 'number' && payload.duration > 0
+            ? payload.duration
+            : playbackDurRef.current;
+        const nextPos =
+          typeof payload.currentTime === 'number' && payload.currentTime >= 0
+            ? payload.currentTime
+            : playbackPosRef.current;
         if (typeof payload.duration === 'number' && payload.duration > 0) {
           setDuration(payload.duration);
         }
@@ -611,6 +701,23 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         }
         if (typeof payload.playing === 'boolean') {
           setIsPlaying(payload.playing);
+          if (isControllerRef.current) {
+            const roomPb = roomRef.current?.playback_state;
+            const prevStatusPlaying = roomPb?.status === 'playing';
+            const now = Date.now();
+            const jumped =
+              typeof payload.currentTime === 'number' &&
+              Math.abs(payload.currentTime - (roomPb?.position ?? 0)) > 4.5 &&
+              now - lastIframeSyncBroadcastAtRef.current > 1800;
+            if (payload.playing !== prevStatusPlaying || jumped) {
+              lastIframeSyncBroadcastAtRef.current = now;
+              broadcastPlaybackRef.current({
+                status: payload.playing ? 'playing' : 'paused',
+                position: nextPos,
+                duration: nextDur,
+              });
+            }
+          }
         }
       } else if (payload.type === 'PLAYER_EVENT' && payload.data) {
         const { event: evType, currentTime: ct, duration: dur } = payload.data as {
@@ -620,8 +727,28 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         };
         if (typeof dur === 'number' && dur > 0) setDuration(dur);
         if (typeof ct === 'number' && ct >= 0) setCurrentTime(ct);
-        if (evType === 'play') setIsPlaying(true);
-        if (evType === 'pause' || evType === 'ended') setIsPlaying(false);
+        if (evType === 'play') {
+          setIsPlaying(true);
+          if (isControllerRef.current && roomRef.current?.playback_state.status !== 'playing') {
+            lastIframeSyncBroadcastAtRef.current = Date.now();
+            broadcastPlaybackRef.current({
+              status: 'playing',
+              position: ct ?? playbackPosRef.current,
+              duration: dur ?? playbackDurRef.current,
+            });
+          }
+        }
+        if (evType === 'pause' || evType === 'ended') {
+          setIsPlaying(false);
+          if (isControllerRef.current && roomRef.current?.playback_state.status !== 'paused') {
+            lastIframeSyncBroadcastAtRef.current = Date.now();
+            broadcastPlaybackRef.current({
+              status: 'paused',
+              position: ct ?? playbackPosRef.current,
+              duration: dur ?? playbackDurRef.current,
+            });
+          }
+        }
       } else if (payload.type === 'MEDIA_DATA' && payload.data) {
         try {
           localStorage.setItem('vidLinkProgress', JSON.stringify(payload.data));
@@ -719,9 +846,12 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           if (pending.shouldPlay) void vid.play().catch(() => {});
           else vid.pause();
         } else {
-          const initialPos = latestRoom?.playback_state.position ?? 0;
-          if (initialPos > 0) {
+          const initialPos = latestRoom?.playback_state
+            ? computeCompensatedPos(latestRoom.playback_state) ?? 0
+            : 0;
+          if (initialPos > 0 && (!Number.isFinite(vid.duration) || initialPos < vid.duration)) {
             vid.currentTime = initialPos;
+            setCurrentTime(initialPos);
           }
           if (latestRoom?.playback_state.status === 'playing') {
             void vid.play().catch(() => {});
@@ -792,8 +922,8 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
 
   const meMember = room.members.find((m) => m.user_id === profile?.id);
   const actualIsHost =
-    room.host_id === profile?.id || meMember?.role === 'host' || meMember?.role === 'cohost';
-  const isOwner = room.host_id === profile?.id;
+    isAdmin || room.host_id === profile?.id || meMember?.role === 'host' || meMember?.role === 'cohost';
+  const isOwner = isAdmin || room.host_id === profile?.id;
   const isController = actualIsHost && !simulateViewer;
   isControllerRef.current = isController;
 
@@ -822,6 +952,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
       );
     }
   };
+  broadcastPlaybackRef.current = broadcastPlayback;
 
   const spawnReaction = (type: ReactionType, locked?: boolean) => {
     if (locked) {
@@ -1139,14 +1270,25 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           {isOwner && <Plus className="w-3.5 h-3.5 text-white" />}
         </button>
 
+        {/* Invite friends to room */}
+        <button
+          onClick={() => setInviteOpen(true)}
+          className="glass px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-full inline-flex items-center gap-1.5 text-xs font-bold hover:bg-white/15 cursor-pointer shrink-0"
+          title="Inviter des amis dans la salle"
+        >
+          <UserPlus className="w-3.5 h-3.5 text-[#F5DABF]" />
+          <span className="hidden sm:inline">Inviter</span>
+        </button>
+
         {/* Join requests (private rooms) */}
         {actualIsHost && room.visibility === 'private' && (
           <button
             onClick={() => setRequestsOpen(true)}
             className="relative glass w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 cursor-pointer shrink-0"
             aria-label={t.cinema.requestsTitle}
+            title={t.cinema.requestsTitle}
           >
-            <UserPlus className="w-4 h-4" />
+            <Shield className="w-4 h-4" />
             {roomRequests.length > 0 && (
               <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#6C151E] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                 {roomRequests.length}
@@ -1302,6 +1444,15 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                         src={youtubeEmbedUrl ?? room.source_url}
                         title={room.title}
                         referrerPolicy="origin"
+                        onLoad={() => {
+                          if (!isControllerRef.current && roomRef.current?.playback_state) {
+                            window.setTimeout(() => {
+                              if (roomRef.current?.playback_state) {
+                                applyRemotePlayback(roomRef.current.playback_state);
+                              }
+                            }, 800);
+                          }
+                        }}
                         className={`w-full h-full border-0 ${
                           hasHostIframeControls && !isController ? 'pointer-events-none' : ''
                         }`}
@@ -1330,8 +1481,10 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                             else vid.pause();
                           } else if (initializedVideoUrlRef.current !== effectiveVideoUrl) {
                             initializedVideoUrlRef.current = effectiveVideoUrl;
-                            if (room.playback_state.position > 0 && room.playback_state.position < vid.duration) {
-                              vid.currentTime = room.playback_state.position;
+                            const startPos = computeCompensatedPos(room.playback_state) ?? 0;
+                            if (startPos > 0 && startPos < vid.duration) {
+                              vid.currentTime = startPos;
+                              setCurrentTime(startPos);
                             }
                             if (room.playback_state.status === 'playing' && !/\.m3u8(\?|$)/i.test(effectiveVideoUrl)) {
                               void vid.play().catch(() => {});
@@ -1407,8 +1560,11 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                         min={0}
                         max={Math.max(1, duration)}
                         value={Math.min(currentTime, duration)}
+                        disabled={!isController}
                         onChange={handleScrub}
-                        className="w-full accent-[#6C151E] h-2 sm:h-1.5 cursor-pointer"
+                        className={`w-full accent-[#6C151E] h-2 sm:h-1.5 ${
+                          isController ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'
+                        }`}
                       />
                     )}
 
@@ -1417,9 +1573,15 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                         {!isExternalEmbed ? (
                           <>
                             <button
-                              onClick={handlePlayPause}
-                              className="w-9 h-9 sm:w-7 sm:h-7 rounded-full bg-[#6C151E] text-white flex items-center justify-center hover:brightness-110 cursor-pointer shrink-0"
+                              onClick={() => {
+                                retryAudioPlayback();
+                                handlePlayPause();
+                              }}
+                              className={`w-9 h-9 sm:w-7 sm:h-7 rounded-full bg-[#6C151E] text-white flex items-center justify-center shrink-0 ${
+                                isController ? 'hover:brightness-110 cursor-pointer' : 'opacity-45 cursor-not-allowed'
+                              }`}
                               aria-label={isPlaying ? 'Pause' : 'Play'}
+                              title={isController ? (isPlaying ? 'Pause' : 'Lecture') : t.cinema.hostOnlyNote}
                             >
                               {isPlaying ? (
                                 <Pause className="w-4 h-4 sm:w-3.5 sm:h-3.5 fill-[#F5DABF]" />
@@ -1429,15 +1591,19 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                             </button>
                             <button
                               onClick={() => handleSeekBy(-10)}
-                              className="min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 p-1.5 sm:p-1 rounded-lg hover:bg-white/10 flex items-center justify-center cursor-pointer"
-                              title="-10s"
+                              className={`min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 p-1.5 sm:p-1 rounded-lg flex items-center justify-center ${
+                                isController ? 'hover:bg-white/10 cursor-pointer' : 'opacity-40 cursor-not-allowed'
+                              }`}
+                              title={isController ? '-10s' : t.cinema.hostOnlyNote}
                             >
                               <RotateCcw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                             </button>
                             <button
                               onClick={() => handleSeekBy(10)}
-                              className="min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 p-1.5 sm:p-1 rounded-lg hover:bg-white/10 flex items-center justify-center cursor-pointer"
-                              title="+10s"
+                              className={`min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 p-1.5 sm:p-1 rounded-lg flex items-center justify-center ${
+                                isController ? 'hover:bg-white/10 cursor-pointer' : 'opacity-40 cursor-not-allowed'
+                              }`}
+                              title={isController ? '+10s' : t.cinema.hostOnlyNote}
                             >
                               <RotateCw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                             </button>
@@ -1779,7 +1945,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             hostId={room.host_id}
             myUserId={profile?.id}
             actualIsHost={actualIsHost}
-            speakingMap={speakingMap}
+            speakingMap={combinedSpeakingMap}
             audioMode={audioMode}
             audioTargets={audioTargets}
             youLabel={t.cinema.you}
@@ -1787,6 +1953,19 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             onSelectMember={(member) => setSelectedMember(member)}
           />
         </section>
+
+        {autoplayBlocked && !deafened && (
+          <div className="mx-auto mb-1 shrink-0">
+            <button
+              type="button"
+              onClick={retryAudioPlayback}
+              className="px-4 py-1.5 rounded-full bg-[#6C151E] text-[#F5DABF] text-xs font-bold border border-[#F5DABF]/45 flex items-center gap-2 cursor-pointer gold-glow"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>Activer le son vocal de la salle</span>
+            </button>
+          </div>
+        )}
 
         {/* BOTTOM WELL-ORGANIZED THEATER DOCK: 3D Reactions + Audio / Écoute-moi */}
         <footer className="shrink-0 w-full liquid-glass-dock rounded-[20px] sm:rounded-[22px] px-2.5 sm:px-4 py-2 flex flex-col lg:flex-row items-center justify-between gap-2 sm:gap-2.5">
@@ -1816,6 +1995,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           <div className="flex items-center gap-1.5 sm:gap-2 w-full lg:w-auto justify-between sm:justify-center lg:justify-end">
             <button
               onClick={() => {
+                retryAudioPlayback();
                 if (micLocked) {
                   showToast(t.cinema.micLocked);
                   return;
@@ -1835,7 +2015,10 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             </button>
 
             <button
-              onClick={() => setListenSheetOpen(true)}
+              onClick={() => {
+                retryAudioPlayback();
+                setListenSheetOpen(true);
+              }}
               className={`flex-1 sm:flex-none justify-center px-3 sm:px-3.5 py-2 min-h-[40px] rounded-full flex items-center gap-1.5 sm:gap-2 text-left transition-all cursor-pointer min-w-0 ${
                 audioMode !== 'none' && micEnabled
                   ? 'bg-[#6C151E] text-white gold-glow'
@@ -1849,7 +2032,10 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             </button>
 
             <button
-              onClick={() => setDeafened((v) => !v)}
+              onClick={() => {
+                retryAudioPlayback();
+                setDeafened((v) => !v);
+              }}
               className={`px-3 sm:px-3.5 py-2 min-h-[40px] rounded-full flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
                 deafened ? 'bg-[#E0745E]/35 text-white' : 'glass-clear hover:bg-white/15'
               }`}
@@ -2061,27 +2247,27 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-2">
+            <div className="space-y-3">
               {(() => {
                 const char = resolveCharacterByAvatarUrl(selectedMember.profile.avatar_url);
                 if (!char) return null;
                 return (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSketchfabModal({
-                        name: char.name,
-                        author: char.author,
-                        embedUrl: char.embedUrl,
-                        sketchfabUrl: char.sketchfabUrl,
-                      });
-                      setSelectedMember(null);
-                    }}
-                    className="w-full py-2.5 px-4 rounded-xl bg-[#6C151E]/65 hover:bg-[#6C151E] text-[#F5DABF] text-sm font-semibold flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    <span>Voir {char.name} en 3D (Sketchfab)</span>
-                  </button>
+                  <div className="glass-clear rounded-2xl p-3 flex flex-col sm:flex-row items-center gap-3">
+                    <SketchfabLiveViewport
+                      uid={char.uid}
+                      thumbUrl={char.thumbUrl}
+                      name={char.name}
+                      priority="high"
+                      interactive
+                      showMoveButton
+                      className="w-full sm:w-40 h-40 rounded-xl bg-[#120d11] shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 w-full text-center sm:text-left space-y-1">
+                      <p className="text-sm font-bold text-[#F5DABF] truncate">{char.name}</p>
+                      <p className="text-[11px] text-white/65 truncate">{char.category}</p>
+                      <p className="text-[10px] text-white/50">Glisser pour bouger en 3D</p>
+                    </div>
+                  </div>
                 );
               })()}
               {isOwner && selectedMember.user_id !== profile?.id && (
@@ -2129,39 +2315,124 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         </div>
       )}
 
-      {/* Interactive Sketchfab 3D Character Inspector Modal */}
-      {sketchfabModal && (
+      {/* Invite Friends to Room Modal */}
+      {inviteOpen && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-sm"
-          onClick={() => setSketchfabModal(null)}
+          onClick={() => setInviteOpen(false)}
         >
           <div
-            className="glass rounded-t-[26px] sm:rounded-[24px] w-full max-w-lg p-5 pb-safe space-y-3 bg-[#111111]/95 max-h-[88dvh] overflow-y-auto"
+            className="glass rounded-t-[26px] sm:rounded-[24px] w-full max-w-md p-5 sm:p-6 pb-safe space-y-4 bg-[#111111]/95 max-h-[88dvh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <h3 className="font-display font-bold text-base text-white truncate">{sketchfabModal.name}</h3>
-                <p className="text-xs text-white/65 truncate">Modèle 3D Sketchfab · par {sketchfabModal.author}</p>
+                <h3 className="font-display font-bold text-lg text-white">Inviter des amis</h3>
+                <p className="text-xs text-white/65 truncate">
+                  {room.title} · Code {room.code}
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setSketchfabModal(null)}
-                className="w-9 h-9 rounded-full glass-clear flex items-center justify-center text-white cursor-pointer shrink-0"
+                onClick={() => setInviteOpen(false)}
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center cursor-pointer shrink-0"
                 aria-label="Fermer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="aspect-[16/10] w-full rounded-[16px] overflow-hidden bg-black/60 border border-white/15">
-              <iframe
-                src={sketchfabModal.embedUrl}
-                title={sketchfabModal.name}
-                className="w-full h-full border-0"
-                allow="autoplay; fullscreen; xr-spatial-tracking"
-                allowFullScreen
-              />
-            </div>
+
+            {friends.length === 0 ? (
+              <div className="glass-clear rounded-2xl p-4 text-center space-y-2">
+                <p className="text-xs text-white/75">
+                  Vous n’avez pas encore ajouté d’amis réels.
+                </p>
+                <p className="text-[11px] text-white/55">
+                  Ajoutez vos amis par leur @pseudo dans Paramètres pour les inviter directement ici.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-64 overflow-y-auto no-scrollbar">
+                {[...friends]
+                  .sort((a, b) => {
+                    const rank = (s: string) => (s === 'online' ? 0 : s === 'in_room' ? 1 : 2);
+                    return rank(a.status) - rank(b.status);
+                  })
+                  .map((f) => {
+                    const alreadyInRoom = room.members.some((m) => m.user_id === f.uid);
+                    const invited = !!invitedFriendMap[f.uid];
+                    const dotColor =
+                      f.status === 'online'
+                        ? 'bg-[#5BC98A]'
+                        : f.status === 'in_room'
+                          ? 'bg-[#F5DABF]'
+                          : 'bg-white/30';
+                    const statusLabel =
+                      f.status === 'online'
+                        ? 'Connecté'
+                        : f.status === 'in_room'
+                          ? 'En salle'
+                          : 'Déconnecté';
+                    return (
+                      <div
+                        key={f.id}
+                        className="glass-clear rounded-2xl p-3 flex items-center gap-3"
+                      >
+                        <div className="relative shrink-0">
+                          <CharacterAvatar
+                            avatarUrl={f.avatarUrl}
+                            displayName={f.displayName}
+                            size={38}
+                            className="ring-1 ring-white/20"
+                          />
+                          <span
+                            className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#111111] ${dotColor}`}
+                          />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-bold text-white truncate">{f.displayName}</p>
+                          <p className="text-[11px] text-white/65 truncate">
+                            @{f.username} · {statusLabel}
+                          </p>
+                        </div>
+                        {alreadyInRoom ? (
+                          <span className="px-2.5 py-1 rounded-full bg-white/10 text-[11px] font-semibold text-white/70 shrink-0">
+                            Déjà assis
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={invited}
+                            onClick={async () => {
+                              const res = await inviteFriendToRoom(f.uid, room);
+                              if (res.ok) {
+                                setInvitedFriendMap((prev) => ({ ...prev, [f.uid]: true }));
+                              }
+                              showToast(res.message);
+                            }}
+                            className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all shrink-0 cursor-pointer ${
+                              invited
+                                ? 'bg-[#5BC98A]/20 text-[#5BC98A] border border-[#5BC98A]/40'
+                                : 'bg-[#6C151E] hover:brightness-110 text-white'
+                            }`}
+                          >
+                            {invited ? 'Envoyé ✓' : 'Inviter'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleCopyInvite}
+              className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-[#5BC98A]" /> : <Share2 className="w-3.5 h-3.5" />}
+              <span>Copier le lien d’invitation ({room.code})</span>
+            </button>
           </div>
         </div>
       )}

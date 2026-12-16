@@ -43,12 +43,14 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/assets/') || /\.(?:js|css|woff2?|ttf|png|jpe?g|webp|svg|ico)$/.test(url.pathname)) {
     event.respondWith(
       caches.match(request).then((cached) => {
-        const network = fetch(request).then((response) => {
-          if (response && response.ok && response.type === 'basic') {
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, response.clone())).catch(() => undefined);
-          }
-          return response;
-        });
+        const network = fetch(request)
+          .then((response) => {
+            if (response && response.ok && response.type === 'basic') {
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, response.clone())).catch(() => undefined);
+            }
+            return response;
+          })
+          .catch(() => cached || Response.error());
         return cached || network;
       }),
     );

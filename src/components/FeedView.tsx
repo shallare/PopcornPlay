@@ -159,9 +159,9 @@ const ANIMATION_CATEGORY_FILTERS = [
 ] as const;
 
 export function RoomCard({ room }: { room: Room }) {
-  const { t, profile, joinRoom, requestedRoomIds, requestPrivateAccess } = usePopcorn();
+  const { t, profile, isAdmin, joinRoom, requestedRoomIds, requestPrivateAccess } = usePopcorn();
   const seated = room.members.filter((m) => m.status === 'seated');
-  const isPrivate = room.visibility === 'private' && room.host_id !== profile?.id;
+  const isPrivate = !isAdmin && room.visibility === 'private' && room.host_id !== profile?.id;
   const isRequested = requestedRoomIds.includes(room.id);
 
   return (
@@ -679,6 +679,7 @@ export function FeedView({
   const {
     t,
     profile,
+    isAdmin,
     rooms,
     catalog,
     watchlistIds,
@@ -889,7 +890,7 @@ export function FeedView({
               liveRooms.map((room) => {
                 const seated = room.members.filter((m) => m.status === 'seated');
                 const isPrivate =
-                  room.visibility === 'private' && room.host_id !== profile?.id;
+                  !isAdmin && room.visibility === 'private' && room.host_id !== profile?.id;
                 const isRequested = requestedRoomIds.includes(room.id);
 
                 return (
@@ -1214,7 +1215,7 @@ export function FeedView({
                 {liveRooms.map((room) => {
                   const seated = room.members.filter((m) => m.status === 'seated');
                   const isPrivate =
-                    room.visibility === 'private' && room.host_id !== profile?.id;
+                    !isAdmin && room.visibility === 'private' && room.host_id !== profile?.id;
                   const isRequested = requestedRoomIds.includes(room.id);
 
                   return (

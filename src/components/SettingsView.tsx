@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   Check,
   Clock,
   Copy,
-  ExternalLink,
   Film,
   Globe,
   Headphones,
@@ -14,8 +14,8 @@ import {
   MicOff,
   Moon,
   Play,
-  Plus,
   RotateCcw,
+  Send,
   Server,
   Sparkles,
   Sun,
@@ -27,10 +27,11 @@ import {
   X,
 } from 'lucide-react';
 import { BACKGROUND_PRESETS } from '../data/backgrounds';
-import { CHARACTER_PRESETS, resolveCharacterByAvatarUrl, type CharacterPreset } from '../data/characters';
+import { CHARACTER_PRESETS, resolveCharacterByAvatarUrl } from '../data/characters';
 import { STREAMING_PLATFORMS, usePopcorn } from '../store/usePopcornStore';
 import type { SourceProvider, StreamingPlatform } from '../types';
 import { CharacterAvatar } from './CharacterAvatar';
+import { SketchfabCharacterGallery, SketchfabLiveViewport } from './SketchfabViewport';
 
 const SOURCE_OPTIONS: { id: SourceProvider; label: string; langTag: string }[] = [
   { id: 'direct', label: 'PopcornPlay MP4', langTag: 'Principal · Anti-pub · Hôte' },
@@ -67,6 +68,7 @@ export function SettingsView() {
     profile,
     lang,
     setLang,
+    setActiveTab,
     updateProfile,
     defaultVisibility,
     setDefaultVisibility,
@@ -91,39 +93,52 @@ export function SettingsView() {
     removeContinueWatchingItem,
     clearContinueWatching,
     friends,
-    addFriend,
+    incomingFriendRequests,
+    outgoingFriendRequests,
+    sendFriendRequest,
+    respondFriendRequest,
     removeFriend,
+    inviteFriendToRoom,
     rooms,
     catalog,
   } = usePopcorn();
 
   const [friendUsername, setFriendUsername] = useState('');
-  const [friendDisplayName, setFriendDisplayName] = useState('');
-  const [friendFeedback, setFriendFeedback] = useState<string | null>(null);
+  const [friendFeedback, setFriendFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [sendingFriend, setSendingFriend] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
-  const [previewChar3D, setPreviewChar3D] = useState<CharacterPreset | null>(null);
   const [customUrlInput, setCustomUrlInput] = useState(customBackgroundUrl ?? '');
   const [bgPeriodFilter, setBgPeriodFilter] = useState<'all' | 'day' | 'night'>('all');
 
+  const activeCharacter = resolveCharacterByAvatarUrl(profile?.avatar_url);
+  // Put selected character first in the Settings scrollable row (16 live 3D avatars shown inline, 62 via "Voir tout")
+  const shelfCharacters = useMemo(() => {
+    const base = CHARACTER_PRESETS.slice(0, 16);
+    if (!activeCharacter) return base;
+    if (base.some((c) => c.id === activeCharacter.id)) {
+      return [activeCharacter, ...base.filter((c) => c.id !== activeCharacter.id)];
+    }
+    return [activeCharacter, ...base.slice(0, 15)];
+  }, [activeCharacter]);
+
   if (!profile) return null;
 
-  const activeCharacter = resolveCharacterByAvatarUrl(profile.avatar_url);
-  const liveRoom = rooms.find((r) => r.status === 'live' && r.host_id === profile.id);
+  const liveRoom = rooms.find(
+    (r) => r.status === 'live' && (r.host_id === profile.id || r.members.some((m) => m.user_id === profile.id))
+  );
   const liveBackdrops = catalog
     .filter((c) => typeof c.backdropUrl === 'string' && c.backdropUrl.startsWith('https://'))
     .slice(0, 6);
 
-  const handleAddFriend = (e: React.FormEvent) => {
+  const handleAddFriend = async (e: React.FormEvent) => {
     e.preventDefault();
-    const created = addFriend(friendUsername, friendDisplayName);
-    if (!created) {
-      setFriendFeedback('Entrez un pseudo valide (ex: @luffy_nakama).');
-      return;
-    }
-    setFriendUsername('');
-    setFriendDisplayName('');
-    setFriendFeedback(`${created.displayName} (@${created.username}) ajouté à vos amis.`);
-    window.setTimeout(() => setFriendFeedback(null), 3200);
+    if (sendingFriend) return;
+    setSendingFriend(true);
+    const res = await sendFriendRequest(friendUsername);
+    setSendingFriend(false);
+    setFriendFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) setFriendUsername('');
+    window.setTimeout(() => setFriendFeedback(null), 4000);
   };
 
   const handleCopyInvite = async () => {
@@ -139,8 +154,14 @@ export function SettingsView() {
       setInviteCopied(true);
       window.setTimeout(() => setInviteCopied(false), 2600);
     } catch {
-      setFriendFeedback(inviteUrl);
+      setFriendFeedback({ ok: true, text: inviteUrl });
     }
+  };
+
+  const handleInviteFriend = async (friendUid: string) => {
+    const res = await inviteFriendToRoom(friendUid, liveRoom);
+    setFriendFeedback({ ok: res.ok, text: res.message });
+    window.setTimeout(() => setFriendFeedback(null), 3500);
   };
 
   const handleApplyCustomBg = (e: React.FormEvent) => {
@@ -161,12 +182,12 @@ export function SettingsView() {
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">Paramètres</h1>
           <p className="text-xs sm:text-sm text-white/75 mt-1">
-            Personnages 3D Sketchfab, fonds d’écran live, plateforme unique, historique, amis et lecteur PopcornPlay
+            Personnages 3D animés, fonds d’écran live, plateforme unique, historique, amis et lecteur PopcornPlay
           </p>
         </div>
       </div>
 
-      {/* 1. 10 Famous 3D Characters from Sketchfab (Profile Avatar + Seated in CinemaRoom 3D) */}
+      {/* 1. Interactive 3D Characters (Free Orbit + Mouvement button + Scrollable Row + Voir tout) */}
       <section className="liquid-glass-card rounded-[20px] sm:rounded-[24px] p-4 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -175,88 +196,63 @@ export function SettingsView() {
             </div>
             <div>
               <h2 className="font-display text-lg font-bold text-white">
-                Mon Personnage 3D Sketchfab &amp; Photo de profil
+                Personnages 3D ({CHARACTER_PRESETS.length} gratuits)
               </h2>
               <p className="text-xs text-white/70">
-                10 modèles officiels Sketchfab · Choisissez votre avatar et inspectez-le en 3D temps réel
+                Faites pivoter librement votre personnage en 3D et lancez ses animations
               </p>
             </div>
           </div>
 
-          {activeCharacter && (
-            <div className="glass-clear rounded-full px-3.5 py-1.5 flex items-center gap-2">
-              <CharacterAvatar
-                avatarUrl={activeCharacter.avatarUrl}
-                displayName={activeCharacter.name}
-                size={22}
-              />
-              <span className="text-xs font-bold text-[#F5DABF]">{activeCharacter.name}</span>
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => setActiveTab('characters')}
+            className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+          >
+            <span>Voir tout ({CHARACTER_PRESETS.length})</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {CHARACTER_PRESETS.map((char) => {
-            const isSelected = activeCharacter?.id === char.id;
-            return (
-              <div
-                key={char.id}
-                onClick={() => updateProfile({ avatar_url: char.avatarUrl })}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    updateProfile({ avatar_url: char.avatarUrl });
-                  }
-                }}
-                className={`group relative rounded-[20px] p-3 text-left transition-all cursor-pointer flex flex-col items-center gap-2 ${
-                  isSelected
-                    ? 'glass-tinted ring-2 ring-[#F5DABF] gold-glow scale-[1.02]'
-                    : 'glass-clear hover:bg-white/15'
-                }`}
-              >
-                {isSelected && (
-                  <span className="absolute top-2.5 right-2.5 w-5 h-5 rounded-full bg-[#F5DABF] text-[#1C1410] flex items-center justify-center shadow">
-                    <Check className="w-3 h-3 stroke-[3]" />
-                  </span>
-                )}
-
-                <div
-                  className="w-16 h-16 rounded-full p-1 transition-transform duration-200 group-hover:scale-105"
-                  style={{
-                    background: `radial-gradient(circle at 30% 30%, ${char.accentColor}44, rgba(16,10,12,0.75))`,
-                    boxShadow: isSelected ? `0 0 20px ${char.accentColor}55` : undefined,
-                  }}
-                >
-                  <img
-                    src={char.avatarUrl}
-                    alt={char.name}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full rounded-full object-cover"
-                  />
-                </div>
-
-                <div className="w-full text-center space-y-0.5">
-                  <p className="text-xs font-bold text-white truncate">{char.name}</p>
-                  <p className="text-[10px] text-white/60 truncate">{char.franchise}</p>
-                  <p className="text-[9px] text-white/45 truncate">Sketchfab · @{char.author}</p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setPreviewChar3D(char);
-                  }}
-                  className="mt-0.5 min-h-[34px] px-3 py-1.5 rounded-full bg-white/12 hover:bg-[#6C151E] text-[11px] font-semibold text-[#F5DABF] transition-colors cursor-pointer"
-                >
-                  Voir en 3D
-                </button>
+        {activeCharacter && (
+          <div className="glass-clear rounded-[20px] p-3.5 flex flex-col sm:flex-row items-center gap-4 border border-white/12">
+            <SketchfabLiveViewport
+              uid={activeCharacter.uid}
+              thumbUrl={activeCharacter.thumbUrl}
+              name={activeCharacter.name}
+              priority="high"
+              interactive
+              showMoveButton
+              className="w-full sm:w-[270px] h-[185px] rounded-[16px] border border-[#F5DABF]/35 bg-[#120d11] shrink-0"
+            />
+            <div className="min-w-0 flex-1 w-full space-y-1.5 text-center sm:text-left">
+              <div className="flex items-center justify-center sm:justify-start gap-2 text-xs text-[#F5DABF] font-semibold">
+                <CharacterAvatar
+                  avatarUrl={activeCharacter.avatarUrl}
+                  displayName={activeCharacter.name}
+                  size={20}
+                />
+                <span>Personnage actif</span>
+                <span aria-hidden="true" className="text-white/40">
+                  ·
+                </span>
+                <span className="text-white/70 font-medium truncate">{activeCharacter.category}</span>
               </div>
-            );
-          })}
-        </div>
+              <p className="font-display text-lg font-bold text-white truncate">{activeCharacter.name}</p>
+              <p className="text-xs text-white/65">
+                Glisser pour bouger · Molette pour zoomer · Bouton « Mouvement » pour animer
+              </p>
+            </div>
+          </div>
+        )}
+
+        <SketchfabCharacterGallery
+          characters={shelfCharacters}
+          selectedId={activeCharacter?.id}
+          onSelect={(char) => updateProfile({ avatar_url: char.avatarUrl })}
+          layout="row"
+          stageHeightClass="h-[132px]"
+        />
       </section>
 
       {/* 2. Real Background Images + Live Cinema Backdrops + Custom Pinterest / Web URL */}
@@ -504,7 +500,7 @@ export function SettingsView() {
         </div>
       </section>
 
-      {/* 4. Friends & Invitations */}
+      {/* 4. Real Friends, Requests & Live Invitations */}
       <section className="liquid-glass-card rounded-[20px] sm:rounded-[24px] p-4 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -513,10 +509,10 @@ export function SettingsView() {
             </div>
             <div>
               <h2 className="font-display text-lg font-bold text-white">
-                Amis &amp; Invitations ({friends.length})
+                Amis réels &amp; Invitations ({friends.length})
               </h2>
               <p className="text-xs text-white/70">
-                Retrouvez vos amis, ajoutez un pseudo ou envoyez un lien d’invitation PopcornPlay
+                Envoyez une demande à un vrai pseudo PopcornPlay, suivez qui est connecté et invitez en salle
               </p>
             </div>
           </div>
@@ -527,41 +523,92 @@ export function SettingsView() {
             className="px-4 py-2 rounded-full bg-[#6C151E] hover:brightness-110 text-[#F5DABF] text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-all gold-glow"
           >
             {inviteCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{inviteCopied ? 'Lien copié !' : 'Inviter des amis'}</span>
+            <span>{inviteCopied ? 'Lien copié !' : 'Copier lien d’invitation'}</span>
           </button>
         </div>
 
-        <form onSubmit={handleAddFriend} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5">
+        <form onSubmit={handleAddFriend} className="flex flex-col sm:flex-row gap-2.5">
           <input
             type="text"
             value={friendUsername}
             onChange={(e) => setFriendUsername(e.target.value)}
-            placeholder="Pseudo de l’ami (ex: @naruto_cine)"
-            className="px-3.5 py-2.5 rounded-[14px] bg-black/30 border border-white/18 text-xs text-white placeholder:text-white/50 focus:outline-none focus:border-[#F5DABF]/60"
-          />
-          <input
-            type="text"
-            value={friendDisplayName}
-            onChange={(e) => setFriendDisplayName(e.target.value)}
-            placeholder="Nom affiché (optionnel)"
-            className="px-3.5 py-2.5 rounded-[14px] bg-black/30 border border-white/18 text-xs text-white placeholder:text-white/50 focus:outline-none focus:border-[#F5DABF]/60"
+            placeholder="Pseudo exact de l’utilisateur (ex: @shallum_arel)"
+            className="flex-1 px-3.5 py-2.5 rounded-[14px] bg-black/30 border border-white/18 text-xs text-white placeholder:text-white/50 focus:outline-none focus:border-[#F5DABF]/60"
           />
           <button
             type="submit"
-            className="px-4 py-2.5 rounded-[14px] bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            disabled={sendingFriend}
+            className="px-5 py-2.5 rounded-[14px] bg-white text-[#1C1410] hover:bg-[#F5DABF] disabled:opacity-60 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
           >
             <UserPlus className="w-3.5 h-3.5" />
-            <span>Ajouter</span>
+            <span>{sendingFriend ? 'Envoi...' : 'Envoyer une demande'}</span>
           </button>
         </form>
 
         {friendFeedback && (
-          <p className="text-xs text-[#F5DABF] font-semibold">{friendFeedback}</p>
+          <p className={`text-xs font-semibold ${friendFeedback.ok ? 'text-[#F5DABF]' : 'text-rose-300'}`}>
+            {friendFeedback.text}
+          </p>
+        )}
+
+        {/* Incoming Pending Friend Requests */}
+        {incomingFriendRequests.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#F5DABF]">
+              Demandes reçues ({incomingFriendRequests.length})
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {incomingFriendRequests.map((req) => (
+                <div
+                  key={req.id}
+                  className="glass-tinted rounded-[16px] p-3 flex items-center gap-3 border border-[#F5DABF]/30"
+                >
+                  <CharacterAvatar
+                    avatarUrl={req.fromAvatarUrl}
+                    displayName={req.fromDisplayName}
+                    size={36}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-white truncate">{req.fromDisplayName}</p>
+                    <p className="text-[11px] text-white/70 truncate">@{req.fromUsername}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void respondFriendRequest(req.id, false)}
+                      className="px-2.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white cursor-pointer"
+                    >
+                      Refuser
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void respondFriendRequest(req.id, true)}
+                      className="px-3 py-1.5 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Accepter
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Outgoing Pending Requests */}
+        {outgoingFriendRequests.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-white/70">
+            <span className="font-semibold text-white/85">Demandes en attente :</span>
+            {outgoingFriendRequests.map((r) => (
+              <span key={r.id} className="px-2.5 py-1 rounded-full glass-clear text-white/80">
+                @{r.toUsername}
+              </span>
+            ))}
+          </div>
         )}
 
         {friends.length === 0 ? (
           <div className="glass-clear rounded-[18px] p-5 text-center text-xs text-white/65">
-            Aucun ami enregistré pour le moment. Ajoutez un pseudo ou partagez votre lien d’invitation !
+            Vous n’avez pas encore d’amis sur PopcornPlay. Recherchez un utilisateur par son @pseudo pour lui envoyer une vraie demande d’ami !
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -576,8 +623,8 @@ export function SettingsView() {
                 friend.status === 'in_room'
                   ? `En salle · ${friend.roomTitle ?? 'Cinéma'}`
                   : friend.status === 'online'
-                    ? 'En ligne'
-                    : 'Hors ligne';
+                    ? 'Connecté'
+                    : 'Déconnecté';
               return (
                 <div
                   key={friend.id}
@@ -599,17 +646,20 @@ export function SettingsView() {
                     <p className="text-[10px] text-[#F5DABF]/85 truncate mt-0.5">{statusLabel}</p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {liveRoom && (
+                      <button
+                        type="button"
+                        onClick={() => void handleInviteFriend(friend.uid)}
+                        title={`Inviter dans ${liveRoom.title}`}
+                        className="px-2.5 h-7 rounded-full bg-[#6C151E] hover:brightness-110 text-[#F5DABF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Send className="w-3 h-3" />
+                        <span>Inviter</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={handleCopyInvite}
-                      title="Inviter en salle"
-                      className="w-7 h-7 rounded-full glass-clear hover:bg-white/20 text-white/85 flex items-center justify-center cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => removeFriend(friend.id)}
+                      onClick={() => void removeFriend(friend.uid)}
                       title="Retirer cet ami"
                       className="w-7 h-7 rounded-full glass-clear hover:bg-[#6C151E]/80 text-white/70 hover:text-white flex items-center justify-center cursor-pointer"
                     >
@@ -921,67 +971,6 @@ export function SettingsView() {
         </div>
       </section>
 
-      {/* Interactive Sketchfab 3D Character Inspector Modal */}
-      {previewChar3D && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-sm"
-          onClick={() => setPreviewChar3D(null)}
-        >
-          <div
-            className="liquid-glass-dock rounded-t-[26px] sm:rounded-[24px] w-full max-w-lg p-4 sm:p-5 pb-safe space-y-3 bg-[#111111]/95"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="font-display font-bold text-base text-white truncate">{previewChar3D.name}</h3>
-                <p className="text-xs text-white/65 truncate">
-                  {previewChar3D.franchise} · Modèle Sketchfab par @{previewChar3D.author}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreviewChar3D(null)}
-                className="w-9 h-9 rounded-full glass-clear flex items-center justify-center text-white cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="aspect-[16/10] w-full rounded-[16px] overflow-hidden bg-black/60 border border-white/15">
-              <iframe
-                src={previewChar3D.embedUrl}
-                title={previewChar3D.name}
-                className="w-full h-full border-0"
-                allow="autoplay; fullscreen; xr-spatial-tracking"
-                allowFullScreen
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <a
-                href={previewChar3D.sketchfabUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-semibold text-[#F5DABF] hover:underline inline-flex items-center gap-1"
-              >
-                <span>Ouvrir sur Sketchfab</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-
-              <button
-                type="button"
-                onClick={() => {
-                  updateProfile({ avatar_url: previewChar3D.avatarUrl });
-                  setPreviewChar3D(null);
-                }}
-                className="min-h-[40px] px-4 py-2 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold cursor-pointer"
-              >
-                Utiliser ce personnage
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -56,13 +56,57 @@ export interface ResolvedSourceOption {
 
 export interface FriendItem {
   id: string;
+  uid: string;
+  friendshipId?: string;
   username: string;
   displayName: string;
   avatarUrl: string;
   characterId?: string;
   status: 'online' | 'in_room' | 'offline';
   roomTitle?: string;
+  roomCode?: string;
+  lastSeen?: number;
   addedAt: string;
+}
+
+export interface PublicProfile {
+  uid: string;
+  username: string;
+  usernameLower: string;
+  displayName: string;
+  avatarUrl: string | null;
+  plan: PlanTier;
+  online: boolean;
+  currentRoomCode: string | null;
+  currentRoomTitle: string | null;
+  lastSeen: number;
+}
+
+export interface FriendRequestItem {
+  id: string;
+  fromUid: string;
+  fromUsername: string;
+  fromDisplayName: string;
+  fromAvatarUrl: string | null;
+  toUid: string;
+  toUsername: string;
+  toDisplayName: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: string;
+}
+
+export interface RoomInviteItem {
+  id: string;
+  roomId: string;
+  roomCode: string;
+  roomTitle: string;
+  visibility: RoomVisibility;
+  fromUid: string;
+  fromUsername: string;
+  fromDisplayName: string;
+  toUid: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: string;
 }
 
 export type MemberRole = 'host' | 'cohost' | 'viewer';
@@ -78,6 +122,7 @@ export interface Profile {
   plan: PlanTier;
   country: string;
   created_at: string;
+  is_admin?: boolean;
 }
 
 export interface RoomMember {

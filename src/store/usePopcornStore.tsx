@@ -32,6 +32,7 @@ import type {
   CatalogItem,
   ContinueWatchingItem,
   FriendItem,
+  FriendRequestItem,
   JoinRequest,
   LanguageCode,
   MediaFileItem,
@@ -41,6 +42,7 @@ import type {
   Profile,
   ResolvedSourceOption,
   Room,
+  RoomInviteItem,
   RoomMember,
   RoomVisibility,
   SourceProvider,
@@ -48,8 +50,9 @@ import type {
   StreamingPlatform,
 } from '../types';
 
-export type ActiveTab = 'feed' | 'explore' | 'create' | 'library' | 'settings' | 'profile';
+export type ActiveTab = 'feed' | 'explore' | 'create' | 'library' | 'settings' | 'profile' | 'characters';
 export type HomeFilter = 'home' | 'series' | 'animations';
+const ADMIN_EMAIL = 'shallare19@gmail.com';
 
 export const STREAMING_PLATFORMS: StreamingPlatform[] = [
   'Netflix',
@@ -127,7 +130,11 @@ interface PopcornContextValue {
   preferredAudioLang: 'fr' | 'en' | 'es';
   preferredQuality: '1080p' | '720p' | '480p';
   autoplayNext: boolean;
+  isAdmin: boolean;
   friends: FriendItem[];
+  incomingFriendRequests: FriendRequestItem[];
+  outgoingFriendRequests: FriendRequestItem[];
+  roomInvites: RoomInviteItem[];
   pendingResumePrefs: ResumePrefs | null;
   setActiveTab: (tab: ActiveTab) => void;
   setSearchQuery: (q: string) => void;
@@ -142,8 +149,11 @@ interface PopcornContextValue {
   setPreferredAudioLang: (lang: 'fr' | 'en' | 'es') => void;
   setPreferredQuality: (q: '1080p' | '720p' | '480p') => void;
   setAutoplayNext: (next: boolean) => void;
-  addFriend: (username: string, displayName?: string) => FriendItem | null;
-  removeFriend: (id: string) => void;
+  sendFriendRequest: (username: string) => Promise<{ ok: boolean; message: string }>;
+  respondFriendRequest: (requestId: string, accept: boolean) => Promise<void>;
+  removeFriend: (friendUid: string) => Promise<void>;
+  inviteFriendToRoom: (friendUid: string, roomOverride?: Room) => Promise<{ ok: boolean; message: string }>;
+  respondRoomInvite: (inviteId: string, acceptAndJoin: boolean) => Promise<void>;
   consumeResumePrefs: (roomCode: string) => ResumePrefs | null;
   resumeWatching: (item: ContinueWatchingItem) => Promise<void>;
   openRoom: (code: string) => void;
@@ -204,39 +214,7 @@ interface LocalUserPrefs {
   preferredAudioLang?: 'fr' | 'en' | 'es';
   preferredQuality?: '1080p' | '720p' | '480p';
   autoplayNext?: boolean;
-  friends?: FriendItem[];
 }
-
-const DEFAULT_FRIENDS: FriendItem[] = [
-  {
-    id: 'friend-rimuru',
-    username: 'rimuru_slime',
-    displayName: 'Rimuru Tempest',
-    avatarUrl: CHARACTER_PRESETS[0].avatarUrl,
-    characterId: CHARACTER_PRESETS[0].id,
-    status: 'online',
-    addedAt: new Date().toISOString(),
-  },
-  {
-    id: 'friend-pochita',
-    username: 'pochita_cine',
-    displayName: 'Pochita',
-    avatarUrl: CHARACTER_PRESETS[1].avatarUrl,
-    characterId: CHARACTER_PRESETS[1].id,
-    status: 'in_room',
-    roomTitle: 'Soirée Animation',
-    addedAt: new Date().toISOString(),
-  },
-  {
-    id: 'friend-gojo',
-    username: 'satoru_gojo',
-    displayName: 'Satoru Gojo',
-    avatarUrl: CHARACTER_PRESETS[5].avatarUrl,
-    characterId: CHARACTER_PRESETS[5].id,
-    status: 'offline',
-    addedAt: new Date().toISOString(),
-  },
-];
 
 function loadLocalPrefs(uid: string): LocalUserPrefs {
   try {
@@ -420,10 +398,20 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   const [preferredAudioLang, setPreferredAudioLangState] = useState<'fr' | 'en' | 'es'>('fr');
   const [preferredQuality, setPreferredQualityState] = useState<'1080p' | '720p' | '480p'>('1080p');
   const [autoplayNext, setAutoplayNextState] = useState<boolean>(true);
-  const [friends, setFriends] = useState<FriendItem[]>(DEFAULT_FRIENDS);
+  const [friendshipsList, setFriendshipsList] = useState<
+    { id: string; friendUid: string; addedAt: string }[]
+  >([]);
+  const [friendProfilesMap, setFriendProfilesMap] = useState<Record<string, DocumentData>>({});
+  const [incomingFriendRequests, setIncomingFriendRequests] = useState<FriendRequestItem[]>([]);
+  const [outgoingFriendRequests, setOutgoingFriendRequests] = useState<FriendRequestItem[]>([]);
+  const [roomInvites, setRoomInvites] = useState<RoomInviteItem[]>([]);
+  const [presenceTick, setPresenceTick] = useState(0);
   const [pendingResumePrefs, setPendingResumePrefs] = useState<ResumePrefs | null>(null);
 
   const fetchedMemberRoomsRef = useRef<Set<string>>(new Set());
+  const isAdmin = Boolean(
+    authUser?.email && authUser.email.toLowerCase() === ADMIN_EMAIL
+  );
 
   // Unified spatial glassmorphism theme
   useEffect(() => {
@@ -464,10 +452,13 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     };
   }, [lang, refreshCatalog]);
 
-  const hydrateUserState = useCallback((uidVal: string, d: DocumentData) => {
-    const mappedPlan = (
-      ['free', 'premium', 'loge', 'creator', 'studio'].includes(String(d.plan)) ? d.plan : 'free'
-    ) as PlanTier;
+  const hydrateUserState = useCallback((uidVal: string, d: DocumentData, emailStr?: string | null) => {
+    const adminUser = Boolean(emailStr && emailStr.toLowerCase() === ADMIN_EMAIL);
+    const mappedPlan = adminUser
+      ? 'studio'
+      : ((['free', 'premium', 'loge', 'creator', 'studio'].includes(String(d.plan))
+          ? d.plan
+          : 'free') as PlanTier);
     setProfile({
       id: String(d.uid ?? uidVal),
       username: String(d.username ?? 'membre'),
@@ -476,6 +467,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       plan: mappedPlan,
       country: String(d.country ?? 'CI'),
       created_at: toIsoString(d.createdAt),
+      is_admin: adminUser,
     });
     if (d.lang === 'en' || d.lang === 'fr') {
       setLangState(d.lang);
@@ -526,7 +518,11 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         setPreferredAudioLangState('fr');
         setPreferredQualityState('1080p');
         setAutoplayNextState(true);
-        setFriends(DEFAULT_FRIENDS);
+        setFriendshipsList([]);
+        setFriendProfilesMap({});
+        setIncomingFriendRequests([]);
+        setOutgoingFriendRequests([]);
+        setRoomInvites([]);
         fetchedMemberRoomsRef.current.clear();
         setAuthReady(true);
         return;
@@ -534,6 +530,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
 
       const userPath = `users/${user.uid}`;
       const userRef = doc(db, 'users', user.uid);
+      const userIsAdmin = Boolean(user.email && user.email.toLowerCase() === ADMIN_EMAIL);
       try {
         const snap = await getDoc(userRef);
         if (!active) return;
@@ -550,7 +547,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
             username,
             displayName,
             avatarUrl: user.photoURL ? user.photoURL.slice(0, 1000) : CHARACTER_PRESETS[0].avatarUrl,
-            plan: 'free',
+            plan: userIsAdmin ? 'studio' : 'free',
             country: 'CI',
             lang,
             defaultVisibility: 'public',
@@ -564,9 +561,13 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
             updatedAt: serverTimestamp(),
           });
           if (!active) return;
-          hydrateUserState(user.uid, initialUserData);
+          hydrateUserState(user.uid, initialUserData, user.email);
         } else {
-          hydrateUserState(user.uid, snap.data());
+          const existingData = snap.data();
+          if (userIsAdmin && existingData.plan !== 'studio') {
+            void updateDoc(userRef, { plan: 'studio', updatedAt: serverTimestamp() }).catch(() => {});
+          }
+          hydrateUserState(user.uid, existingData, user.email);
         }
       } catch (error) {
         if (!active || isAbortError(error)) return;
@@ -595,39 +596,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       doc(db, 'users', uid),
       (snap) => {
         if (!snap.exists()) return;
-        const d = snap.data();
-        const mappedPlan = (
-          ['free', 'premium', 'loge', 'creator', 'studio'].includes(String(d.plan)) ? d.plan : 'free'
-        ) as PlanTier;
-        setProfile({
-          id: String(d.uid ?? uid),
-          username: String(d.username ?? 'membre'),
-          display_name: String(d.displayName ?? 'Membre PopcornPlay'),
-          avatar_url: typeof d.avatarUrl === 'string' ? d.avatarUrl : CHARACTER_PRESETS[0].avatarUrl,
-          plan: mappedPlan,
-          country: String(d.country ?? 'CI'),
-          created_at: toIsoString(d.createdAt),
-        });
-        if (d.lang === 'en' || d.lang === 'fr') {
-          setLangState(d.lang);
-          try {
-            localStorage.setItem(UI_LANG_KEY, d.lang);
-          } catch {
-            // ignore
-          }
-        }
-        if (d.defaultVisibility === 'public' || d.defaultVisibility === 'private') {
-          setDefaultVisibilityState(d.defaultVisibility);
-        }
-        if (typeof d.defaultMicOn === 'boolean') {
-          setDefaultMicOnState(d.defaultMicOn);
-        }
-        if (typeof d.preferredSource === 'string') {
-          setPreferredSourceState((d.preferredSource === 'popcorn_hd' ? 'direct' : d.preferredSource) as SourceProvider);
-        }
-        if (Array.isArray(d.watchlistIds)) {
-          setWatchlistIds(d.watchlistIds.filter((x): x is string => typeof x === 'string'));
-        }
+        hydrateUserState(uid, snap.data(), authUser?.email);
       },
       (error) => {
         if (!isAbortError(error)) handleFirestoreError(error, OperationType.GET, userPath);
@@ -661,7 +630,6 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     setPreferredAudioLangState(local.preferredAudioLang ?? 'fr');
     setPreferredQualityState(local.preferredQuality ?? '1080p');
     setAutoplayNextState(typeof local.autoplayNext === 'boolean' ? local.autoplayNext : true);
-    setFriends(Array.isArray(local.friends) ? local.friends : DEFAULT_FRIENDS);
 
     if (catalog.length <= INITIAL_CATALOG.length) {
       void refreshCatalog(lang);
@@ -671,13 +639,17 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       unsubUser();
       unsubCw();
     };
-  }, [authReady, uid, refreshCatalog]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [authReady, uid, authUser?.email, hydrateUserState, refreshCatalog]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 3. Live Rooms listeners (public rooms + host's own rooms, strictly bounded and rule-aligned)
+  // 3. Live Rooms listeners (public rooms + host's own rooms, or ALL rooms for platform admin)
   useEffect(() => {
     if (!authReady || !uid) return;
+    const publicOrAdminQuery = isAdmin
+      ? query(collection(db, 'rooms'), limit(50))
+      : query(collection(db, 'rooms'), where('visibility', '==', 'public'), limit(40));
+
     const unsubPublic = onSnapshot(
-      query(collection(db, 'rooms'), where('visibility', '==', 'public'), limit(40)),
+      publicOrAdminQuery,
       (snap) => {
         const next: Record<string, DocumentData> = {};
         for (const docSnap of snap.docs) {
@@ -708,7 +680,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       unsubPublic();
       unsubHosted();
     };
-  }, [authReady, uid]);
+  }, [authReady, uid, isAdmin]);
 
   // Merge room maps and attach members
   const rawRoomDocs = useMemo(() => {
@@ -854,6 +826,249 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, uid, hostedPrivateKey]);
 
+  // 4. Real Public Profile Directory & Online/In-Room Presence Sync
+  const syncPublicProfile = useCallback(
+    async (onlineState: boolean) => {
+      if (!authReady || !uid || !profile) return;
+      const activeRoom = activeRoomCode
+        ? roomsRef.current.find(
+            (r) => r.code.toUpperCase() === activeRoomCode.toUpperCase() && r.status !== 'ended'
+          )
+        : null;
+      try {
+        await setDoc(doc(db, 'publicProfiles', uid), {
+          uid,
+          username: profile.username.slice(0, 64),
+          usernameLower: profile.username.toLowerCase().slice(0, 64),
+          displayName: profile.display_name.slice(0, 80),
+          avatarUrl: profile.avatar_url ? profile.avatar_url.slice(0, 1000) : null,
+          plan: isAdmin ? 'studio' : profile.plan,
+          online: onlineState,
+          currentRoomCode: onlineState && activeRoom ? activeRoom.code.slice(0, 16) : null,
+          currentRoomTitle: onlineState && activeRoom ? activeRoom.title.slice(0, 180) : null,
+          lastSeen: Date.now(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Ignore transient offline network errors during presence ping
+      }
+    },
+    [authReady, uid, profile, activeRoomCode, isAdmin]
+  );
+
+  useEffect(() => {
+    if (!authReady || !uid || !profile) return;
+    void syncPublicProfile(true);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncPublicProfile(true);
+      }
+    }, 45_000);
+    const onVisibility = () => {
+      void syncPublicProfile(document.visibilityState === 'visible');
+    };
+    const onPageHide = () => {
+      void syncPublicProfile(false);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+    };
+  }, [authReady, uid, profile, syncPublicProfile]);
+
+  // 5. Real Friends, Friend Requests, Live Friend Presence & Room Invites
+  useEffect(() => {
+    if (!authReady || !uid) return;
+
+    const unsubIncomingReq = onSnapshot(
+      query(
+        collection(db, 'friendRequests'),
+        where('toUid', '==', uid),
+        where('status', '==', 'pending'),
+        limit(30)
+      ),
+      (snap) => {
+        setIncomingFriendRequests(
+          snap.docs.map((ds) => {
+            const d = ds.data();
+            return {
+              id: String(d.id ?? ds.id),
+              fromUid: String(d.fromUid ?? ''),
+              fromUsername: String(d.fromUsername ?? ''),
+              fromDisplayName: String(d.fromDisplayName ?? ''),
+              fromAvatarUrl: typeof d.fromAvatarUrl === 'string' ? d.fromAvatarUrl : null,
+              toUid: String(d.toUid ?? ''),
+              toUsername: String(d.toUsername ?? ''),
+              toDisplayName: String(d.toDisplayName ?? ''),
+              status: 'pending',
+              createdAt: toIsoString(d.createdAt),
+            };
+          })
+        );
+      },
+      (error) => {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'friendRequests');
+      }
+    );
+
+    const unsubOutgoingReq = onSnapshot(
+      query(
+        collection(db, 'friendRequests'),
+        where('fromUid', '==', uid),
+        where('status', '==', 'pending'),
+        limit(30)
+      ),
+      (snap) => {
+        setOutgoingFriendRequests(
+          snap.docs.map((ds) => {
+            const d = ds.data();
+            return {
+              id: String(d.id ?? ds.id),
+              fromUid: String(d.fromUid ?? ''),
+              fromUsername: String(d.fromUsername ?? ''),
+              fromDisplayName: String(d.fromDisplayName ?? ''),
+              fromAvatarUrl: typeof d.fromAvatarUrl === 'string' ? d.fromAvatarUrl : null,
+              toUid: String(d.toUid ?? ''),
+              toUsername: String(d.toUsername ?? ''),
+              toDisplayName: String(d.toDisplayName ?? ''),
+              status: 'pending',
+              createdAt: toIsoString(d.createdAt),
+            };
+          })
+        );
+      },
+      (error) => {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'friendRequests');
+      }
+    );
+
+    const unsubFriendships = onSnapshot(
+      query(collection(db, 'friendships'), where('users', 'array-contains', uid), limit(60)),
+      (snap) => {
+        const list = snap.docs.map((ds) => {
+          const d = ds.data();
+          const usersArr = Array.isArray(d.users) ? (d.users as string[]) : [];
+          const friendUid = usersArr.find((u) => u !== uid) ?? String(d.uidA === uid ? d.uidB : d.uidA);
+          return {
+            id: String(d.id ?? ds.id),
+            friendUid,
+            addedAt: toIsoString(d.createdAt),
+          };
+        });
+        setFriendshipsList(list.filter((f) => Boolean(f.friendUid)));
+      },
+      (error) => {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'friendships');
+      }
+    );
+
+    const unsubInvites = onSnapshot(
+      query(
+        collection(db, 'roomInvites'),
+        where('toUid', '==', uid),
+        where('status', '==', 'pending'),
+        limit(20)
+      ),
+      (snap) => {
+        setRoomInvites(
+          snap.docs.map((ds) => {
+            const d = ds.data();
+            return {
+              id: String(d.id ?? ds.id),
+              roomId: String(d.roomId ?? ''),
+              roomCode: String(d.roomCode ?? ''),
+              roomTitle: String(d.roomTitle ?? 'Séance PopcornPlay'),
+              visibility: d.visibility === 'private' ? 'private' : 'public',
+              fromUid: String(d.fromUid ?? ''),
+              fromUsername: String(d.fromUsername ?? ''),
+              fromDisplayName: String(d.fromDisplayName ?? ''),
+              toUid: String(d.toUid ?? ''),
+              status: 'pending',
+              createdAt: toIsoString(d.createdAt),
+            };
+          })
+        );
+      },
+      (error) => {
+        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'roomInvites');
+      }
+    );
+
+    return () => {
+      unsubIncomingReq();
+      unsubOutgoingReq();
+      unsubFriendships();
+      unsubInvites();
+    };
+  }, [authReady, uid]);
+
+  // Live friend presence subscriptions on /publicProfiles/{friendUid}
+  const friendUidsKey = useMemo(
+    () => friendshipsList.map((f) => f.friendUid).sort().join(','),
+    [friendshipsList]
+  );
+
+  useEffect(() => {
+    if (!authReady || !uid || !friendUidsKey) {
+      setFriendProfilesMap({});
+      return;
+    }
+    const uids = friendUidsKey.split(',').filter(Boolean);
+    const unsubs = uids.map((fUid) =>
+      onSnapshot(
+        doc(db, 'publicProfiles', fUid),
+        (snap) => {
+          if (!snap.exists()) return;
+          setFriendProfilesMap((prev) => ({ ...prev, [fUid]: snap.data() }));
+        },
+        () => {
+          // Ignore individual friend profile read error
+        }
+      )
+    );
+    const ticker = window.setInterval(() => setPresenceTick((x) => x + 1), 30_000);
+    return () => {
+      unsubs.forEach((u) => u());
+      window.clearInterval(ticker);
+    };
+  }, [authReady, uid, friendUidsKey]);
+
+  const friends = useMemo<FriendItem[]>(() => {
+    void presenceTick;
+    const now = Date.now();
+    return friendshipsList.map((fs) => {
+      const p = friendProfilesMap[fs.friendUid];
+      const lastSeen = typeof p?.lastSeen === 'number' ? p.lastSeen : 0;
+      const isFresh = Boolean(p?.online) && now - lastSeen < 120_000;
+      const roomTitle = typeof p?.currentRoomTitle === 'string' ? p.currentRoomTitle : undefined;
+      const roomCode = typeof p?.currentRoomCode === 'string' ? p.currentRoomCode : undefined;
+      const status: FriendItem['status'] = !isFresh
+        ? 'offline'
+        : roomCode
+          ? 'in_room'
+          : 'online';
+      return {
+        id: fs.id,
+        uid: fs.friendUid,
+        friendshipId: fs.id,
+        username: typeof p?.username === 'string' ? p.username : 'utilisateur',
+        displayName: typeof p?.displayName === 'string' ? p.displayName : 'Ami PopcornPlay',
+        avatarUrl:
+          typeof p?.avatarUrl === 'string' ? p.avatarUrl : CHARACTER_PRESETS[0].avatarUrl,
+        status,
+        roomTitle,
+        roomCode,
+        lastSeen,
+        addedAt: fs.addedAt,
+      };
+    });
+  }, [friendshipsList, friendProfilesMap, presenceTick]);
+
   const openRoom = useCallback((code: string) => setActiveRoomCode(code.toUpperCase()), []);
   const exitRoom = useCallback(() => setActiveRoomCode(null), []);
 
@@ -887,6 +1102,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   const clearAuthError = () => setAuthError(null);
 
   const signOut = async () => {
+    await syncPublicProfile(false);
     setActiveRoomCode(null);
     await firebaseSignOut(auth);
   };
@@ -977,32 +1193,201 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     if (uid) saveLocalPrefs(uid, { autoplayNext: next });
   };
 
-  const addFriend = (rawUsername: string, displayName?: string): FriendItem | null => {
-    const cleanUser = sanitizeUsername(rawUsername);
-    if (!cleanUser) return null;
-    const existingFriend = friends.find((f) => f.username.toLowerCase() === cleanUser);
-    if (existingFriend) return existingFriend;
-    const preset =
-      CHARACTER_PRESETS[Math.abs(cleanUser.split('').reduce((a, c) => a + c.charCodeAt(0), 0)) % CHARACTER_PRESETS.length];
-    const item: FriendItem = {
-      id: `friend-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      username: cleanUser,
-      displayName: displayName?.trim() || cleanUser.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
-      avatarUrl: preset.avatarUrl,
-      characterId: preset.id,
-      status: 'online',
-      addedAt: new Date().toISOString(),
-    };
-    const next = [item, ...friends];
-    setFriends(next);
-    if (uid) saveLocalPrefs(uid, { friends: next });
-    return item;
+  const sendFriendRequest = async (
+    rawUsername: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!uid || !profile) {
+      return { ok: false, message: 'Connectez-vous pour ajouter un ami.' };
+    }
+    const cleanInput = rawUsername.trim().replace(/^@+/, '').toLowerCase();
+    if (cleanInput.length < 2) {
+      return { ok: false, message: 'Entrez un pseudo valide (ex: @pseudo).' };
+    }
+    if (cleanInput === profile.username.toLowerCase()) {
+      return { ok: false, message: 'Vous ne pouvez pas vous ajouter vous-même.' };
+    }
+
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'publicProfiles'), where('usernameLower', '==', cleanInput), limit(1))
+      );
+      if (snap.empty) {
+        return {
+          ok: false,
+          message: `Aucun utilisateur trouvé avec le pseudo @${cleanInput}.`,
+        };
+      }
+      const target = snap.docs[0].data();
+      const targetUid = String(target.uid ?? snap.docs[0].id);
+      if (targetUid === uid) {
+        return { ok: false, message: 'Vous ne pouvez pas vous ajouter vous-même.' };
+      }
+
+      if (friends.some((f) => f.uid === targetUid)) {
+        return { ok: false, message: `@${String(target.username)} est déjà dans vos amis.` };
+      }
+
+      // If the other user already sent us a pending request, accept it immediately
+      const reversePending = incomingFriendRequests.find((r) => r.fromUid === targetUid);
+      if (reversePending) {
+        await respondFriendRequest(reversePending.id, true);
+        return {
+          ok: true,
+          message: `@${String(target.username)} vous avait déjà envoyé une demande — vous êtes maintenant amis !`,
+        };
+      }
+
+      const reqId = `${uid}__${targetUid}`;
+      const existingReq = await getDoc(doc(db, 'friendRequests', reqId));
+      if (existingReq.exists()) {
+        if (existingReq.data().status === 'pending') {
+          return { ok: false, message: `Demande déjà envoyée à @${String(target.username)}.` };
+        }
+        await deleteDoc(doc(db, 'friendRequests', reqId));
+      }
+
+      await setDoc(doc(db, 'friendRequests', reqId), {
+        id: reqId,
+        fromUid: uid,
+        fromUsername: profile.username.slice(0, 64),
+        fromDisplayName: profile.display_name.slice(0, 80),
+        fromAvatarUrl: profile.avatar_url ? profile.avatar_url.slice(0, 1000) : null,
+        toUid: targetUid,
+        toUsername: String(target.username ?? cleanInput).slice(0, 64),
+        toDisplayName: String(target.displayName ?? cleanInput).slice(0, 80),
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        ok: true,
+        message: `Demande d’ami envoyée à ${String(target.displayName)} (@${String(target.username)}).`,
+      };
+    } catch (error) {
+      if (!isAbortError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, 'friendRequests');
+      }
+      return { ok: false, message: 'Impossible d’envoyer la demande pour le moment.' };
+    }
   };
 
-  const removeFriend = (id: string) => {
-    const next = friends.filter((f) => f.id !== id);
-    setFriends(next);
-    if (uid) saveLocalPrefs(uid, { friends: next });
+  const respondFriendRequest = async (requestId: string, accept: boolean) => {
+    if (!uid) return;
+    const req = incomingFriendRequests.find((r) => r.id === requestId);
+    if (!req) return;
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'friendRequests', requestId), {
+        status: accept ? 'accepted' : 'declined',
+        updatedAt: serverTimestamp(),
+      });
+      if (accept) {
+        const [uidA, uidB] =
+          req.fromUid < req.toUid ? [req.fromUid, req.toUid] : [req.toUid, req.fromUid];
+        const shipId = `${uidA}__${uidB}`;
+        batch.set(doc(db, 'friendships', shipId), {
+          id: shipId,
+          users: [uidA, uidB],
+          uidA,
+          uidB,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      if (!isAbortError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, `friendRequests/${requestId}`);
+      }
+    }
+  };
+
+  const removeFriend = async (friendUidOrShipId: string) => {
+    if (!uid) return;
+    const match = friendshipsList.find(
+      (f) => f.id === friendUidOrShipId || f.friendUid === friendUidOrShipId
+    );
+    const shipId = match?.id ?? friendUidOrShipId;
+    try {
+      await deleteDoc(doc(db, 'friendships', shipId));
+    } catch (error) {
+      if (!isAbortError(error)) {
+        handleFirestoreError(error, OperationType.DELETE, `friendships/${shipId}`);
+      }
+    }
+  };
+
+  const inviteFriendToRoom = async (
+    friendUid: string,
+    roomOverride?: Room
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!uid || !profile) return { ok: false, message: 'Connexion requise.' };
+    const targetRoom =
+      roomOverride ??
+      (activeRoomCode
+        ? roomsRef.current.find(
+            (r) => r.code.toUpperCase() === activeRoomCode.toUpperCase() && r.status !== 'ended'
+          )
+        : roomsRef.current.find(
+            (r) => r.status === 'live' && (r.host_id === uid || r.members.some((m) => m.user_id === uid))
+          ));
+    if (!targetRoom) {
+      return { ok: false, message: 'Ouvrez ou rejoignez d’abord une salle pour inviter un ami.' };
+    }
+    const inviteId = `${targetRoom.id}__${friendUid}`;
+    try {
+      const existingInv = await getDoc(doc(db, 'roomInvites', inviteId));
+      if (existingInv.exists()) {
+        await updateDoc(doc(db, 'roomInvites', inviteId), {
+          status: 'pending',
+          roomCode: targetRoom.code.slice(0, 16),
+          roomTitle: targetRoom.title.slice(0, 180),
+          visibility: targetRoom.visibility,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(doc(db, 'roomInvites', inviteId), {
+          id: inviteId,
+          roomId: targetRoom.id,
+          roomCode: targetRoom.code.slice(0, 16),
+          roomTitle: targetRoom.title.slice(0, 180),
+          visibility: targetRoom.visibility,
+          fromUid: uid,
+          fromUsername: profile.username.slice(0, 64),
+          fromDisplayName: profile.display_name.slice(0, 80),
+          toUid: friendUid,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return { ok: true, message: `Invitation envoyée pour « ${targetRoom.title} » !` };
+    } catch (error) {
+      if (!isAbortError(error)) {
+        handleFirestoreError(error, OperationType.WRITE, `roomInvites/${inviteId}`);
+      }
+      return { ok: false, message: 'Impossible d’envoyer l’invitation.' };
+    }
+  };
+
+  const respondRoomInvite = async (inviteId: string, acceptAndJoin: boolean) => {
+    if (!uid) return;
+    const inv = roomInvites.find((i) => i.id === inviteId);
+    if (!inv) return;
+    try {
+      await updateDoc(doc(db, 'roomInvites', inviteId), {
+        status: acceptAndJoin ? 'accepted' : 'declined',
+        updatedAt: serverTimestamp(),
+      });
+      if (acceptAndJoin) {
+        await joinRoom(inv.roomCode);
+      }
+    } catch (error) {
+      if (!isAbortError(error)) {
+        handleFirestoreError(error, OperationType.UPDATE, `roomInvites/${inviteId}`);
+      }
+    }
   };
 
   const updateProfile = (patch: Partial<Pick<Profile, 'display_name' | 'username' | 'country' | 'avatar_url'>>) => {
@@ -1243,8 +1628,17 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     const capacity = typeof roomData.capacity === 'number' ? roomData.capacity : 10;
 
     if (!alreadyIn) {
-      if (roomData.visibility === 'private' && roomData.hostId !== uid) {
-        return { ok: false, reason: 'private', roomId, hostId: String(roomData.hostId) };
+      let hasInvite = false;
+      if (roomData.visibility === 'private' && roomData.hostId !== uid && !isAdmin) {
+        try {
+          const invSnap = await getDoc(doc(db, 'roomInvites', `${roomId}__${uid}`));
+          hasInvite = invSnap.exists();
+        } catch {
+          hasInvite = false;
+        }
+        if (!hasInvite) {
+          return { ok: false, reason: 'private', roomId, hostId: String(roomData.hostId) };
+        }
       }
       const takenSeats = new Set(
         existingMembers.filter((m) => m.status === 'seated').map((m) => m.seat_index)
@@ -1260,7 +1654,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, reason: 'full' };
       }
 
-      const role: MemberRole = roomData.hostId === uid ? 'host' : 'viewer';
+      const role: MemberRole = roomData.hostId === uid ? 'host' : isAdmin ? 'cohost' : 'viewer';
       const memberPayload = {
         roomId,
         userId: uid,
@@ -1272,7 +1666,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         username: profile.username.slice(0, 64),
         displayName: profile.display_name.slice(0, 80),
         avatarUrl: profile.avatar_url ? profile.avatar_url.slice(0, 1000) : null,
-        plan: profile.plan,
+        plan: isAdmin ? 'studio' : profile.plan,
         updatedAt: serverTimestamp(),
       };
       try {
@@ -1400,7 +1794,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   const deleteRoom = async (roomId: string) => {
     if (!uid) return;
     const room = rooms.find((r) => r.id === roomId);
-    if (!room || room.host_id !== uid) return;
+    if (!room || (room.host_id !== uid && !isAdmin)) return;
     try {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'rooms', roomId));
@@ -2110,7 +2504,11 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         preferredAudioLang,
         preferredQuality,
         autoplayNext,
+        isAdmin,
         friends,
+        incomingFriendRequests,
+        outgoingFriendRequests,
+        roomInvites,
         pendingResumePrefs,
         setActiveTab,
         setSearchQuery,
@@ -2125,8 +2523,11 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         setPreferredAudioLang,
         setPreferredQuality,
         setAutoplayNext,
-        addFriend,
+        sendFriendRequest,
+        respondFriendRequest,
         removeFriend,
+        inviteFriendToRoom,
+        respondRoomInvite,
         consumeResumePrefs,
         resumeWatching,
         openRoom,

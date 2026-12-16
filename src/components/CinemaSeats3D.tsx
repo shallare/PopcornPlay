@@ -352,11 +352,11 @@ export function CinemaSeats3D({
       metalness: 0.12,
     });
 
-    const speakHaloGeo = new THREE.TorusGeometry(0.22, 0.014, 8, 24);
+    const speakHaloGeo = new THREE.TorusGeometry(0.24, 0.015, 8, 24);
     speakHaloGeo.rotateX(Math.PI / 2);
-    const bustBaseGeo = new THREE.CylinderGeometry(0.11, 0.145, 0.17, 16);
-    const portraitDiscGeo = new THREE.CircleGeometry(0.185, 28);
-    const portraitRingGeo = new THREE.TorusGeometry(0.194, 0.015, 10, 28);
+    const standeeFrontGeo = new THREE.CircleGeometry(0.24, 32);
+    const standeeRingGeo = new THREE.RingGeometry(0.24, 0.27, 32);
+    const standeeBackGeo = new THREE.CircleGeometry(0.27, 32);
     const seatHitGeo = new THREE.BoxGeometry(0.84, 1.24, 0.84);
     const shadowDiscGeo = new THREE.PlaneGeometry(0.92, 0.92);
     shadowDiscGeo.rotateX(-Math.PI / 2);
@@ -370,15 +370,31 @@ export function CinemaSeats3D({
 
     const disposableGeos: THREE.BufferGeometry[] = [
       speakHaloGeo,
-      bustBaseGeo,
-      portraitDiscGeo,
-      portraitRingGeo,
+      standeeFrontGeo,
+      standeeRingGeo,
+      standeeBackGeo,
       seatHitGeo,
       shadowDiscGeo,
       floorGeo,
     ];
-    const disposableTextures: THREE.Texture[] = [];
     const disposableExtraMats: THREE.Material[] = [];
+    const textureCache = new Map<string, THREE.Texture>();
+    const texLoader = new THREE.TextureLoader();
+    texLoader.setCrossOrigin('anonymous');
+    const standeeRingMat = new THREE.MeshStandardMaterial({
+      color: 0xf5dabf,
+      emissive: 0x6c151e,
+      emissiveIntensity: 0.45,
+      roughness: 0.3,
+      metalness: 0.6,
+      side: THREE.DoubleSide,
+    });
+    const standeeBackMat = new THREE.MeshStandardMaterial({
+      color: 0x140d12,
+      roughness: 0.7,
+      metalness: 0.2,
+      side: THREE.DoubleSide,
+    });
     const loadedTemplates: THREE.Object3D[] = [];
 
     const seatAnchors: THREE.Vector3[] = [];
@@ -390,6 +406,7 @@ export function CinemaSeats3D({
       occupantGroup: THREE.Group;
       characterMount: THREE.Group;
       appliedOccupantKey: string | null;
+      standeeMat: THREE.MeshBasicMaterial | null;
       speakHalo: THREE.Mesh;
       hitBox: THREE.Mesh;
     }[] = [];
@@ -441,11 +458,11 @@ export function CinemaSeats3D({
         const occupantGroup = new THREE.Group();
 
         const characterMount = new THREE.Group();
-        characterMount.position.set(0, 0.42, 0.06);
+        characterMount.position.set(0, 0.34, 0.05);
         occupantGroup.add(characterMount);
 
         const speakHalo = new THREE.Mesh(speakHaloGeo, speakerRingMat);
-        speakHalo.position.set(0, 1.04, 0.06);
+        speakHalo.position.set(0, 1.15, 0.05);
         speakHalo.visible = false;
         occupantGroup.add(speakHalo);
 
@@ -458,7 +475,7 @@ export function CinemaSeats3D({
         group.add(hitBox);
 
         scene.add(group);
-        seatAnchors.push(new THREE.Vector3(posX, posY + 1.32, posZ));
+        seatAnchors.push(new THREE.Vector3(posX, posY + 1.38, posZ));
         seatGroups.push({
           seatIdx,
           group,
@@ -467,6 +484,7 @@ export function CinemaSeats3D({
           occupantGroup,
           characterMount,
           appliedOccupantKey: null,
+          standeeMat: null,
           speakHalo,
           hitBox,
         });
@@ -491,95 +509,68 @@ export function CinemaSeats3D({
       requestRender(4);
     };
 
-    // Load sculpted cinema_seat.glb once and clone across amphitheater + Sketchfab character medallions
+    // Load sculpted cinema_seat.glb once and clone across amphitheater + Sketchfab character standees
     const loader = new GLTFLoader();
-    const texLoader = new THREE.TextureLoader();
-    texLoader.setCrossOrigin('anonymous');
-    const portraitTexCache = new Map<string, THREE.Texture>();
-    const portraitTexInflight = new Map<string, Promise<THREE.Texture | null>>();
-
-    const loadCharacterTexture = (url: string): Promise<THREE.Texture | null> => {
-      const cached = portraitTexCache.get(url);
-      if (cached) return Promise.resolve(cached);
-      const pending = portraitTexInflight.get(url);
-      if (pending) return pending;
-
-      const promise = new Promise<THREE.Texture | null>((resolve) => {
-        texLoader.load(
-          url,
-          (tex) => {
-            if (disposed) {
-              tex.dispose();
-              resolve(null);
-              return;
-            }
-            tex.colorSpace = THREE.SRGBColorSpace;
-            tex.needsUpdate = true;
-            portraitTexCache.set(url, tex);
-            disposableTextures.push(tex);
-            portraitTexInflight.delete(url);
-            requestRender(4);
-            resolve(tex);
-          },
-          undefined,
-          () => {
-            portraitTexInflight.delete(url);
-            resolve(null);
-          }
-        );
-      });
-      portraitTexInflight.set(url, promise);
-      return promise;
-    };
-
-    const buildCharacterStand = (accentColor: string, tex: THREE.Texture | null): THREE.Group => {
-      const charStand = new THREE.Group();
-      const base = new THREE.Mesh(bustBaseGeo, occupantBodyMat);
-      base.position.set(0, 0.09, 0);
-      charStand.add(base);
-
-      const ringMat = new THREE.MeshStandardMaterial({
-        color: accentColor,
-        emissive: accentColor,
-        emissiveIntensity: 0.42,
-        roughness: 0.25,
-        metalness: 0.85,
-      });
-      disposableExtraMats.push(ringMat);
-      const ring = new THREE.Mesh(portraitRingGeo, ringMat);
-      ring.position.set(0, 0.34, 0);
-      charStand.add(ring);
-
-      const faceMat = new THREE.MeshBasicMaterial({
-        map: tex ?? undefined,
-        color: tex ? 0xffffff : accentColor,
-        side: THREE.DoubleSide,
-      });
-      disposableExtraMats.push(faceMat);
-      const disc = new THREE.Mesh(portraitDiscGeo, faceMat);
-      disc.position.set(0, 0.34, 0);
-      charStand.add(disc);
-      return charStand;
-    };
 
     const syncSeatCharacter = (sg: (typeof seatGroups)[number], mem: RoomMember | undefined) => {
       const preset = mem ? resolveCharacterPreset(mem.profile.avatar_url, sg.seatIdx) : null;
-      const targetKey = preset ? `${preset.id}:${preset.avatarUrl}` : null;
+      const texUrl =
+        mem?.profile.avatar_url && /^https?:\/\//i.test(mem.profile.avatar_url)
+          ? mem.profile.avatar_url
+          : preset?.thumbUrl ?? null;
+      const targetKey = preset && texUrl ? `${preset.id}:${texUrl}` : null;
       if (sg.appliedOccupantKey === targetKey) return;
       sg.appliedOccupantKey = targetKey;
       sg.characterMount.clear();
-      if (!preset || !targetKey) return;
-
-      const cachedTex = portraitTexCache.get(preset.avatarUrl) ?? null;
-      sg.characterMount.add(buildCharacterStand(preset.accentColor, cachedTex));
-      if (!cachedTex) {
-        void loadCharacterTexture(preset.avatarUrl).then((tex) => {
-          if (disposed || !tex || sg.appliedOccupantKey !== targetKey) return;
-          sg.characterMount.clear();
-          sg.characterMount.add(buildCharacterStand(preset.accentColor, tex));
-          requestRender(4);
-        });
+      if (sg.standeeMat) {
+        sg.standeeMat.dispose();
+        sg.standeeMat = null;
       }
+      if (!preset || !texUrl || !targetKey) return;
+
+      const portraitMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        side: THREE.FrontSide,
+      });
+      sg.standeeMat = portraitMat;
+
+      const applyTex = (tex: THREE.Texture) => {
+        if (disposed || sg.standeeMat !== portraitMat) return;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        portraitMat.map = tex;
+        portraitMat.needsUpdate = true;
+        requestRender(3);
+      };
+
+      const cached = textureCache.get(texUrl);
+      if (cached) {
+        applyTex(cached);
+      } else {
+        texLoader.load(
+          texUrl,
+          (loaded) => {
+            textureCache.set(texUrl, loaded);
+            applyTex(loaded);
+          },
+          undefined,
+          () => {
+            if (preset.thumbUrl && preset.thumbUrl !== texUrl) {
+              texLoader.load(preset.thumbUrl, (fallbackTex) => {
+                textureCache.set(preset.thumbUrl, fallbackTex);
+                applyTex(fallbackTex);
+              });
+            }
+          }
+        );
+      }
+
+      const backDisc = new THREE.Mesh(standeeBackGeo, standeeBackMat);
+      backDisc.position.set(0, 0.44, -0.004);
+      const portraitDisc = new THREE.Mesh(standeeFrontGeo, portraitMat);
+      portraitDisc.position.set(0, 0.44, 0.002);
+      const rimRing = new THREE.Mesh(standeeRingGeo, standeeRingMat);
+      rimRing.position.set(0, 0.44, 0.004);
+      sg.characterMount.add(backDisc, portraitDisc, rimRing);
     };
 
     loader.load(
@@ -784,13 +775,20 @@ export function CinemaSeats3D({
         sg.occupantGroup.visible = !!mem;
         syncSeatCharacter(sg, mem);
         if (mem) {
+          const seed = (sg.seatIdx + 1) * 1.73;
+          const swayY = Math.sin(elapsed * 1.45 + seed) * 0.14 + Math.cos(elapsed * 0.68 + seed) * 0.06;
+          const bobY = Math.sin(elapsed * 2.1 + seed) * 0.032 + (isSpeaking ? Math.abs(Math.sin(elapsed * 8.5 + seed)) * 0.045 : 0);
+          const tiltZ = Math.sin(elapsed * 1.15 + seed * 1.4) * 0.055;
+          sg.characterMount.position.set(0, 0.34 + bobY, 0.05);
+          sg.characterMount.rotation.set(0, swayY, tiltZ);
+          anyAnimating = true;
+
           sg.speakHalo.visible = isSpeaking;
           if (isSpeaking) {
-            const pulse = 1 + Math.sin(elapsed * 7 + sg.seatIdx) * 0.12;
+            const pulse = 1 + Math.sin(elapsed * 7 + sg.seatIdx) * 0.14;
             sg.speakHalo.scale.set(pulse, 1, pulse);
             sg.group.position.y =
               Math.floor(sg.seatIdx / perRow) * rowRise + Math.sin(elapsed * 4) * 0.012;
-            anyAnimating = true;
           } else {
             sg.group.position.y = Math.floor(sg.seatIdx / perRow) * rowRise;
           }
@@ -851,7 +849,8 @@ export function CinemaSeats3D({
       });
       carpetBump.dispose();
       contactShadowTex.dispose();
-      disposableTextures.forEach((t) => t.dispose());
+      textureCache.forEach((tex) => tex.dispose());
+      seatGroups.forEach((sg) => sg.standeeMat?.dispose());
       disposableExtraMats.forEach((m) => m.dispose());
       [
         carpetMat,
@@ -866,6 +865,8 @@ export function CinemaSeats3D({
         frameObsidianMat,
         chromeTrimMat,
         speakerRingMat,
+        standeeRingMat,
+        standeeBackMat,
         occupantBodyMat,
         occupantHeadMat,
         hitMat,
