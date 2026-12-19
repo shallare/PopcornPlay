@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { Armchair, Box, Crown, Ear, MicOff, RotateCcw, Sparkles, Star } from 'lucide-react';
 import { resolveCharacterByAvatarUrl } from '../data/characters';
+import { hasPlan } from '../i18n';
 import type { AudioMode, RoomMember } from '../types';
 import { CharacterAvatar } from './CharacterAvatar';
 import { SketchfabLiveViewport } from './SketchfabViewport';
@@ -15,6 +16,7 @@ interface CinemaSeats3DProps {
   seated: RoomMember[];
   hostId: string;
   myUserId?: string;
+  myCanUse3D?: boolean;
   actualIsHost: boolean;
   speakingMap: Record<string, boolean>;
   audioMode: AudioMode;
@@ -317,11 +319,23 @@ function createInitialAvatarTexture(displayName: string): THREE.CanvasTexture {
  * Uses SkeletonUtils.clone + universal world-space seated posing so rigged Sketchfab characters actually sit
  * and animate inside the authentic single red cinema chair.
  */
+function CinemaSeatCharacterAllowed(
+  mem: RoomMember | undefined,
+  myUserId?: string,
+  myCanUse3D?: boolean
+) {
+  if (!mem) return false;
+  if (hasPlan(mem.profile.plan, 'loge')) return true;
+  if (mem.user_id === myUserId && myCanUse3D) return true;
+  return false;
+}
+
 function SketchfabGlbStage({
   totalSeats,
   seatedMap,
   hostId,
   myUserId,
+  myCanUse3D,
   speakingMap,
   audioMode,
   audioTargets,
@@ -335,6 +349,7 @@ function SketchfabGlbStage({
   seatedMap: Map<number, RoomMember>;
   hostId: string;
   myUserId?: string;
+  myCanUse3D?: boolean;
   speakingMap: Record<string, boolean>;
   audioMode: AudioMode;
   audioTargets: string[];
@@ -626,7 +641,10 @@ function SketchfabGlbStage({
     };
 
     const mountOccupant = (slot: SeatSlot, mem: RoomMember | undefined) => {
-      const charPreset = mem ? resolveCharacterByAvatarUrl(mem.profile.avatar_url) : undefined;
+      const charPreset =
+        mem && CinemaSeatCharacterAllowed(mem, myUserId, myCanUse3D)
+          ? resolveCharacterByAvatarUrl(mem.profile.avatar_url)
+          : undefined;
       const charReady = charPreset ? charTemplateCache.has(charPreset.uid) : false;
       const charFailed = charPreset ? failedCharUids.has(charPreset.uid) : false;
       const key = mem
@@ -917,6 +935,7 @@ export const CinemaSeats3D = memo(function CinemaSeats3D({
   seated,
   hostId,
   myUserId,
+  myCanUse3D,
   speakingMap,
   audioMode,
   audioTargets,
@@ -1072,6 +1091,7 @@ export const CinemaSeats3D = memo(function CinemaSeats3D({
           seatedMap={seatedMap}
           hostId={hostId}
           myUserId={myUserId}
+          myCanUse3D={myCanUse3D}
           speakingMap={speakingMap}
           audioMode={audioMode}
           audioTargets={audioTargets}
@@ -1151,7 +1171,10 @@ export const CinemaSeats3D = memo(function CinemaSeats3D({
                   {Array.from({ length: seatsInRow }, (_, cIdx) => {
                     const seatIdx = rIdx * perRow + cIdx;
                     const mem = seatedMap.get(seatIdx);
-                    const charPreset = mem ? resolveCharacterByAvatarUrl(mem.profile.avatar_url) : undefined;
+                    const charPreset =
+                      mem && CinemaSeatCharacterAllowed(mem, myUserId, myCanUse3D)
+                        ? resolveCharacterByAvatarUrl(mem.profile.avatar_url)
+                        : undefined;
                     const isMe = mem?.user_id === myUserId;
                     const isOwner = mem?.user_id === hostId;
                     const isCohost = mem?.role === 'cohost';

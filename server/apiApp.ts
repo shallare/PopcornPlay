@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
 import nodemailer from 'nodemailer';
+import { resolveAnimeEpisode, searchAnimeSama } from './animeSama.js';
 
 if (typeof process.loadEnvFile === 'function') {
   try {
@@ -1596,10 +1597,36 @@ export function createApiApp() {
         : SAMPLE_STREAMS[0];
     const lang = req.query.lang === 'en' ? 'en-US' : 'fr-FR';
 
-    const [imdbId, archiveMp4, tmdbYt] = await Promise.all([
+    const category = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : '';
+    const isAnimeHint =
+      req.query.isAnime === '1' ||
+      /anim[eé]|sh[ōo]nen|isekai|seinen|japon|manga|otaku/i.test(category);
+
+    const preferredAnimeVersion: 'vf' | 'vostfr' =
+      req.query.animeVersion === 'vostfr'
+        ? 'vostfr'
+        : req.query.animeVersion === 'vf'
+          ? 'vf'
+          : lang === 'fr-FR'
+            ? 'vf'
+            : 'vostfr';
+
+    const [imdbId, archiveMp4, tmdbYt, animeResolved] = await Promise.all([
       tmdbId ? fetchTmdbImdbId(mediaType, tmdbId) : Promise.resolve(null),
       !tmdbId ? resolveArchiveMp4(title) : Promise.resolve(null),
       !passedYt && tmdbId ? fetchYoutubeTrailerKey(mediaType, tmdbId, lang) : Promise.resolve(null),
+      isAnimeHint && title
+        ? Promise.race([
+            resolveAnimeEpisode({
+              title,
+              season,
+              episode,
+              version: preferredAnimeVersion,
+              isMovie: mediaType === 'movie',
+            }).catch(() => null),
+            new Promise<null>((r) => setTimeout(() => r(null), 5500)),
+          ])
+        : Promise.resolve(null),
     ]);
 
     const cinebySpecId = tmdbId
@@ -1739,6 +1766,27 @@ export function createApiApp() {
           };
 
     const sources: SourceOption[] = [primaryPopcornSource];
+
+    if (animeResolved?.ok && animeResolved.stream) {
+      const st = animeResolved.stream;
+      const animeOption: SourceOption = {
+        id: 'animesama',
+        label: `PopcornPlay Anime (${animeResolved.version.toUpperCase()} · ${st.type === 'embed' ? 'Embed' : 'Lecteur Natif'})`,
+        shortLabel: 'PopcornPlay Anime',
+        sourceType: st.type === 'embed' ? 'embed_url' : 'stream_url',
+        url: st.url,
+        hostControl: st.hostControl,
+        quality: st.quality,
+        note: `Dédié Animés · ${animeResolved.title} · ${animeResolved.totalEpisodes} ép. (${animeResolved.availableVersions.map((v) => v.toUpperCase()).join(' / ') || animeResolved.version.toUpperCase()})`,
+        languageCategory: 'fr',
+        languageLabel: `Animé (${animeResolved.version.toUpperCase()})`,
+      };
+      if (isAnimeHint && st.type !== 'embed') {
+        sources.unshift(animeOption);
+      } else {
+        sources.push(animeOption);
+      }
+    }
 
     if (tmdbId) {
       sources.push(
@@ -2467,6 +2515,53 @@ export function createApiApp() {
       configured: true,
       error: errors.join(' | ') || 'Échec envoi e-mail.',
     });
+  });
+
+  // ============================================================
+  // PopcornPlay Anime (powered by TMCooper/AnimeSamaApi logic)
+  // ============================================================
+
+  app.get('/api/anime/search', async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+    const limitRaw = typeof req.query.l === 'string' ? parseInt(req.query.l, 10) : 8;
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(20, limitRaw)) : 8;
+    if (!q) {
+      res.status(400).json({ ok: false, results: [], error: 'Paramètre q manquant.' });
+      return;
+    }
+    try {
+      const results = await searchAnimeSama(q, limit);
+      res.json({ ok: true, results });
+    } catch {
+      res.status(502).json({ ok: false, results: [], error: 'PopcornPlay Anime temporairement indisponible.' });
+    }
+  });
+
+  app.get('/api/anime/resolve', async (req, res) => {
+    const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 120) : '';
+    const slug = typeof req.query.slug === 'string' ? req.query.slug.trim().slice(0, 100) : '';
+    const seasonRaw = typeof req.query.season === 'string' ? parseInt(req.query.season, 10) : 1;
+    const episodeRaw = typeof req.query.episode === 'string' ? parseInt(req.query.episode, 10) : 1;
+    const version = req.query.version === 'vf' ? 'vf' : 'vostfr';
+    const isMovie = req.query.isMovie === '1' || req.query.type === 'movie';
+
+    if (!title && !slug) {
+      res.status(400).json({ ok: false, error: 'Paramètre title ou slug manquant.' });
+      return;
+    }
+    try {
+      const data = await resolveAnimeEpisode({
+        title: title || slug,
+        slug: slug || undefined,
+        season: Number.isFinite(seasonRaw) ? seasonRaw : 1,
+        episode: Number.isFinite(episodeRaw) ? episodeRaw : 1,
+        version,
+        isMovie,
+      });
+      res.status(data.ok ? 200 : 404).json(data);
+    } catch {
+      res.status(502).json({ ok: false, error: 'Erreur lors de la résolution PopcornPlay Anime.' });
+    }
   });
 
   return app;

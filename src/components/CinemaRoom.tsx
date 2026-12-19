@@ -76,6 +76,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     t,
     profile,
     isAdmin,
+    canUse3DChars,
     friends,
     inviteFriendToRoom,
     rooms,
@@ -146,6 +147,10 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   >([]);
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [switchingEpisode, setSwitchingEpisode] = useState(false);
+  const [animeVersion, setAnimeVersion] = useState<'vostfr' | 'vf'>(
+    preferredAudioLang === 'fr' ? 'vf' : 'vostfr'
+  );
+  const [resolvingAnime, setResolvingAnime] = useState(false);
   const seasonsCacheRef = useRef<Record<string, { seasonNumber: number; name: string; episodeCount: number }[]>>({});
   const episodesCacheRef = useRef<
     Record<string, { episodeNumber: number; name: string; overview: string; runtime: number | null; stillUrl: string | null }[]>
@@ -867,7 +872,16 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
       youtubeKey: room.youtube_key ?? catalogMatch?.youtubeKey ?? null,
       sampleStreamUrl: catalogMatch?.sampleStreamUrl ?? (room.source_type === 'stream_url' ? room.source_url : undefined),
     }).then((sources) => {
-      if (!cancelled) setResolvedSources(sources);
+      if (cancelled) return;
+      setResolvedSources(sources);
+      const animeOpt = sources.find((s) => s.id === 'animesama');
+      if (animeOpt) {
+        if (/\(VF\)/i.test(animeOpt.languageLabel || animeOpt.label)) {
+          setAnimeVersion('vf');
+        } else if (/\(VOSTFR\)/i.test(animeOpt.languageLabel || animeOpt.label)) {
+          setAnimeVersion('vostfr');
+        }
+      }
     });
     return () => {
       cancelled = true;
@@ -1172,14 +1186,109 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     { lang: 'es', label: 'Español', src: `/api/subtitles/es.vtt?title=${encodeURIComponent(room.title)}` },
   ];
   const providerDisplayName =
-    resolvedSources.find((s) => s.id === normalizedRoomProvider)?.shortLabel ||
-    (normalizedRoomProvider === 'direct' ? 'PopcornPlay MP4' : normalizedRoomProvider?.toUpperCase() || 'EMBED');
+    normalizedRoomProvider === 'animesama'
+      ? `PopcornPlay Anime (${animeVersion.toUpperCase()})`
+      : resolvedSources.find((s) => s.id === normalizedRoomProvider)?.shortLabel ||
+        (normalizedRoomProvider === 'direct' ? 'PopcornPlay MP4' : normalizedRoomProvider?.toUpperCase() || 'EMBED');
+
+  const isAnimeRoom = Boolean(
+    room &&
+      (normalizedRoomProvider === 'animesama' ||
+        /anim[eé]|sh[ōo]nen|isekai|seinen|japon|manga|otaku/i.test(room.category || '') ||
+        catalogMatch?.originalLanguage === 'ja')
+  );
+
+  const handleActivatePopcornAnime = useCallback(
+    async (targetVersion?: 'vostfr' | 'vf', targetSeason?: number, targetEpisode?: number) => {
+      if (!room || !isController || resolvingAnime) return;
+      const versionToUse = targetVersion ?? animeVersion;
+      const seasonToUse = Math.max(1, Math.round(targetSeason ?? room.season ?? 1));
+      const episodeToUse = Math.max(1, Math.round(targetEpisode ?? room.episode ?? 1));
+      setResolvingAnime(true);
+      try {
+        const qs = new URLSearchParams({
+          title: room.title,
+          season: String(seasonToUse),
+          episode: String(episodeToUse),
+          version: versionToUse,
+          isMovie: (room.content_type ?? catalogMatch?.contentType) === 'movie' ? '1' : '0',
+        });
+        const resp = await fetch(`/api/anime/resolve?${qs.toString()}`);
+        const data = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          version?: 'vostfr' | 'vf';
+          stream?: { url: string; type: 'm3u8' | 'mp4' | 'embed' } | null;
+          error?: string;
+        } | null;
+        if (!resp.ok || !data?.ok || !data.stream?.url) {
+          showToast(data?.error || 'Animé introuvable sur PopcornPlay Anime.');
+          return;
+        }
+        const resolvedVer = data.version === 'vf' ? 'vf' : 'vostfr';
+        setAnimeVersion(resolvedVer);
+        const sType = data.stream.type === 'embed' ? 'embed_url' : 'stream_url';
+        if (targetEpisode === undefined) {
+          // Preserve current playback position when switching VF <-> VOSTFR mid-episode
+          const curTime = videoRef.current?.currentTime || playbackPosRef.current || 0;
+          if (curTime > 1) {
+            pendingQualitySeekRef.current = { time: curTime, shouldPlay: isPlaying };
+          }
+        } else {
+          playbackPosRef.current = 0;
+          pendingQualitySeekRef.current = null;
+        }
+        initializedVideoUrlRef.current = null;
+        await updateRoomSource(
+          room.id,
+          sType,
+          data.stream.url,
+          'animesama',
+          targetEpisode !== undefined
+            ? { season: seasonToUse, episode: episodeToUse, resetPosition: true }
+            : undefined
+        );
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'source:change',
+              roomCode: room.code,
+              source: {
+                sourceType: sType,
+                sourceProvider: 'animesama',
+                sourceUrl: data.stream.url,
+              },
+            })
+          );
+        }
+        if (versionToUse === 'vf' && resolvedVer === 'vostfr') {
+          showToast(`VF indisponible pour cet animé — lecture en VOSTFR (ST français)`);
+        } else {
+          showToast(`PopcornPlay Anime (${resolvedVer.toUpperCase()}) · S${seasonToUse}E${episodeToUse}`);
+        }
+      } catch {
+        showToast('PopcornPlay Anime temporairement indisponible.');
+      } finally {
+        setResolvingAnime(false);
+      }
+    },
+    [room, isController, resolvingAnime, animeVersion, isPlaying, catalogMatch?.contentType, updateRoomSource]
+  );
 
   const handleSwitchEpisode = useCallback(
     async (targetSeason: number, targetEpisode: number) => {
       if (!room || !isController || switchingEpisode) return;
       const safeSeason = Math.max(1, Math.round(targetSeason));
       const safeEpisode = Math.max(1, Math.round(targetEpisode));
+      if (normalizedRoomProvider === 'animesama') {
+        setSwitchingEpisode(true);
+        try {
+          await handleActivatePopcornAnime(animeVersion, safeSeason, safeEpisode);
+          setEpisodePanelOpen(false);
+        } finally {
+          setSwitchingEpisode(false);
+        }
+        return;
+      }
       setSwitchingEpisode(true);
       try {
         const sources = await resolveWatchSources({
@@ -2035,7 +2144,21 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                             </span>
                           </button>
                         )}
-                        {resolvedSources.length > 1 && isController && (
+                        {normalizedRoomProvider === 'animesama' && isController && (
+                          <button
+                            type="button"
+                            disabled={resolvingAnime}
+                            onClick={() =>
+                              void handleActivatePopcornAnime(animeVersion === 'vf' ? 'vostfr' : 'vf')
+                            }
+                            className="min-h-[34px] sm:min-h-0 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#6C151E] hover:brightness-110 text-[#F5DABF] border border-[#F5DABF]/40 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                            title="Basculer entre Français (VF) et Japonais sous-titré français (VOSTFR)"
+                          >
+                            {resolvingAnime && <Loader2 className="w-3 h-3 animate-spin" />}
+                            <span>{animeVersion === 'vf' ? 'VF' : 'VOSTFR'}</span>
+                          </button>
+                        )}
+                        {(resolvedSources.length > 1 || isAnimeRoom) && isController && (
                           <button
                             onClick={() => {
                               setSourcePanelOpen((v) => !v);
@@ -2111,31 +2234,55 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                       <div className="pt-2 border-t border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-2 text-[11px] max-h-[30vh] overflow-y-auto no-scrollbar">
                         <div className="flex flex-wrap items-center gap-1">
                           <span className="text-white/60 font-semibold mr-1">Audio :</span>
-                          {(
-                            [
-                              { code: 'fr', label: 'Français' },
-                              { code: 'en', label: 'English' },
-                              { code: 'es', label: 'Español' },
-                            ] as const
-                          ).map((a) => (
-                            <button
-                              key={a.code}
-                              onClick={() => {
-                                setSelectedAudioLang(a.code);
-                                setPreferredAudioLang(a.code);
-                                if (isPopcornInternal) sendPopcornCommand('setAudio', a.code);
-                                else if (isCineflix) sendCineflixCommand('setAudio', a.code);
-                                showToast(`Audio : ${a.label}`);
-                              }}
-                              className={`px-2.5 py-1 sm:px-2 sm:py-0.5 rounded-full font-semibold whitespace-nowrap cursor-pointer ${
-                                selectedAudioLang === a.code
-                                  ? 'bg-[#6C151E] text-[#F5DABF]'
-                                  : 'bg-white/10 text-white/75 hover:bg-white/20'
-                              }`}
-                            >
-                              {a.label}
-                            </button>
-                          ))}
+                          {normalizedRoomProvider === 'animesama' ? (
+                            (['vf', 'vostfr'] as const).map((ver) => (
+                              <button
+                                key={ver}
+                                type="button"
+                                disabled={resolvingAnime || !isController}
+                                onClick={() => {
+                                  if (ver === 'vf') {
+                                    setSelectedAudioLang('fr');
+                                    setPreferredAudioLang('fr');
+                                  }
+                                  void handleActivatePopcornAnime(ver);
+                                }}
+                                className={`px-2.5 py-1 sm:px-2 sm:py-0.5 rounded-full font-semibold whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+                                  animeVersion === ver
+                                    ? 'bg-[#6C151E] text-[#F5DABF]'
+                                    : 'bg-white/10 text-white/75 hover:bg-white/20'
+                                }`}
+                              >
+                                {ver === 'vf' ? 'Français (VF)' : 'Japonais (VOSTFR)'}
+                              </button>
+                            ))
+                          ) : (
+                            (
+                              [
+                                { code: 'fr', label: 'Français' },
+                                { code: 'en', label: 'English' },
+                                { code: 'es', label: 'Español' },
+                              ] as const
+                            ).map((a) => (
+                              <button
+                                key={a.code}
+                                onClick={() => {
+                                  setSelectedAudioLang(a.code);
+                                  setPreferredAudioLang(a.code);
+                                  if (isPopcornInternal) sendPopcornCommand('setAudio', a.code);
+                                  else if (isCineflix) sendCineflixCommand('setAudio', a.code);
+                                  showToast(`Audio : ${a.label}`);
+                                }}
+                                className={`px-2.5 py-1 sm:px-2 sm:py-0.5 rounded-full font-semibold whitespace-nowrap cursor-pointer ${
+                                  selectedAudioLang === a.code
+                                    ? 'bg-[#6C151E] text-[#F5DABF]'
+                                    : 'bg-white/10 text-white/75 hover:bg-white/20'
+                                }`}
+                              >
+                                {a.label}
+                              </button>
+                            ))
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1">
@@ -2206,8 +2353,35 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                     )}
 
                     {/* Host Quick Streaming Provider Switcher Grouped by Language */}
-                    {sourcePanelOpen && isController && resolvedSources.length > 0 && (
+                    {sourcePanelOpen && isController && (resolvedSources.length > 0 || isAnimeRoom) && (
                       <div className="pt-2 border-t border-white/10 space-y-2 max-h-[30vh] overflow-y-auto no-scrollbar">
+                        {/* Dedicated PopcornPlay Anime Bar (VOSTFR / VF) */}
+                        <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-white/10">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#F5DABF] min-w-[66px]">
+                            Anime
+                          </span>
+                          {(['vostfr', 'vf'] as const).map((ver) => {
+                            const active = normalizedRoomProvider === 'animesama' && animeVersion === ver;
+                            return (
+                              <button
+                                key={ver}
+                                type="button"
+                                disabled={resolvingAnime}
+                                onClick={() => void handleActivatePopcornAnime(ver)}
+                                className={`px-3 py-1.5 sm:px-2.5 sm:py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-60 ${
+                                  active
+                                    ? 'bg-[#F5DABF] text-[#1C1410] shadow'
+                                    : isAnimeRoom
+                                      ? 'bg-[#6C151E]/85 text-[#F5DABF] border border-[#F5DABF]/40 hover:bg-[#6C151E]'
+                                      : 'bg-white/10 text-white/85 hover:bg-white/20 hover:text-white'
+                                }`}
+                              >
+                                {resolvingAnime && <Loader2 className="w-3 h-3 animate-spin" />}
+                                <span>PopcornPlay Anime {ver.toUpperCase()}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                         {(
                           [
                             { key: 'multi', label: 'Multilingue' },
@@ -2326,6 +2500,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
               seated={seated}
               hostId={room.host_id}
               myUserId={profile?.id}
+              myCanUse3D={canUse3DChars}
               actualIsHost={actualIsHost}
               speakingMap={combinedSpeakingMap}
               audioMode={audioMode}
@@ -2635,7 +2810,12 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             </div>
             <div className="space-y-3">
               {(() => {
-                const char = resolveCharacterByAvatarUrl(selectedMember.profile.avatar_url);
+                const allowed3D =
+                  hasPlan(selectedMember.profile.plan, 'loge') ||
+                  (selectedMember.user_id === profile?.id && canUse3DChars);
+                const char = allowed3D
+                  ? resolveCharacterByAvatarUrl(selectedMember.profile.avatar_url)
+                  : undefined;
                 if (!char) return null;
                 return (
                   <div className="glass-clear rounded-2xl p-3 flex flex-col sm:flex-row items-center gap-3">

@@ -23,9 +23,9 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import { INITIAL_CATALOG, SAMPLE_STREAMS } from '../data/mockSeed';
-import { type BackgroundThemeId } from '../data/backgrounds';
-import { CHARACTER_PRESETS } from '../data/characters';
-import { getCopy, planCapacity } from '../i18n';
+import { getBackgroundPreset, isVideoBackgroundUrl, type BackgroundThemeId } from '../data/backgrounds';
+import { CHARACTER_PRESETS, resolveCharacterByAvatarUrl } from '../data/characters';
+import { canUse3DCharacters, canUseLiveBackgrounds, getCopy, planCapacity } from '../i18n';
 import { auth, db, googleProvider, handleFirestoreError, isAbortError, OperationType } from '../lib/firebase';
 import type {
   AudioMode,
@@ -138,6 +138,8 @@ interface PopcornContextValue {
   autoplayNext: boolean;
   isAdmin: boolean;
   effectivePlan: PlanTier;
+  canUseLiveBg: boolean;
+  canUse3DChars: boolean;
   paymentConfig: PaymentConfig;
   paymentRequests: PaymentRequestItem[];
   promoCodes: PromoCodeItem[];
@@ -481,6 +483,16 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     }
     return profile.plan;
   }, [isAdmin, profile]);
+
+  const canUseLiveBg = useMemo(
+    () => canUseLiveBackgrounds(effectivePlan, profile?.owned_packs, isAdmin),
+    [effectivePlan, profile?.owned_packs, isAdmin]
+  );
+
+  const canUse3DChars = useMemo(
+    () => canUse3DCharacters(effectivePlan, profile?.owned_packs, isAdmin),
+    [effectivePlan, profile?.owned_packs, isAdmin]
+  );
 
   // Unified spatial glassmorphism theme
   useEffect(() => {
@@ -1353,6 +1365,8 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   };
 
   const setBackgroundTheme = (theme: BackgroundThemeId) => {
+    const preset = getBackgroundPreset(theme);
+    if (preset.mediaType === 'video' && !canUseLiveBg) return;
     setBackgroundThemeState(theme);
     setCustomBackgroundUrlState(null);
     if (uid) saveLocalPrefs(uid, { backgroundTheme: theme, customBackgroundUrl: null });
@@ -1360,6 +1374,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
 
   const setCustomBackgroundUrl = (url: string | null) => {
     const cleaned = url ? url.trim().slice(0, 1200) : null;
+    if (cleaned && isVideoBackgroundUrl(cleaned) && !canUseLiveBg) return;
     setCustomBackgroundUrlState(cleaned || null);
     if (uid) saveLocalPrefs(uid, { customBackgroundUrl: cleaned || null });
   };
@@ -1587,12 +1602,22 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     const nextDisplay = (patch.display_name ?? profile.display_name).trim().slice(0, 80) || profile.display_name;
     const nextUser = sanitizeUsername(patch.username ?? profile.username);
     const nextCountry = (patch.country ?? profile.country).trim().slice(0, 16) || 'CI';
-    const nextAvatar =
+    const rawAvatar =
       patch.avatar_url !== undefined
         ? patch.avatar_url
           ? patch.avatar_url.slice(0, 1000)
           : null
         : profile.avatar_url;
+    // Block free users (without Loge/VVIP or Pack Personnages 3D) from equipping 3D characters
+    if (
+      patch.avatar_url !== undefined &&
+      rawAvatar &&
+      resolveCharacterByAvatarUrl(rawAvatar) &&
+      !canUse3DChars
+    ) {
+      return;
+    }
+    const nextAvatar = rawAvatar;
 
     setProfile((prev) =>
       prev
@@ -3107,6 +3132,8 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         autoplayNext,
         isAdmin,
         effectivePlan,
+        canUseLiveBg,
+        canUse3DChars,
         paymentConfig,
         paymentRequests,
         promoCodes,

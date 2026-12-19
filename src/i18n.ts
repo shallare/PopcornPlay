@@ -68,6 +68,26 @@ export function planStorageQuotaBytes(plan: PlanTier): number {
   }
 }
 
+export function canUseLiveBackgrounds(
+  plan: PlanTier | undefined,
+  ownedPacks?: string[] | null,
+  isAdmin?: boolean
+): boolean {
+  if (isAdmin) return true;
+  if (hasPlan(plan, 'premium')) return true;
+  return Boolean(ownedPacks?.includes('pack_cinema_vip'));
+}
+
+export function canUse3DCharacters(
+  plan: PlanTier | undefined,
+  ownedPacks?: string[] | null,
+  isAdmin?: boolean
+): boolean {
+  if (isAdmin) return true;
+  if (hasPlan(plan, 'loge')) return true;
+  return Boolean(ownedPacks?.includes('pack_anime_night'));
+}
+
 export const COPY = {
   fr: {
     nav: {
@@ -308,32 +328,57 @@ export const COPY = {
       free: {
         name: 'Strapontin',
         price: 'Gratuit',
-        tagline: 'Pour découvrir les séances entre amis',
-        perks: ['2 places par salle', '1 salle ouverte à la fois', 'Qualité 720p', 'Réactions de base'],
+        tagline: 'Pour découvrir les séances à deux',
+        perks: [
+          '2 places par salle · 1 salle active',
+          'Qualité 720p · Photo de profil uniquement',
+          'Fonds d’écran statiques (sans live ni 3D)',
+          'PopcornPlay Anime & réactions de base',
+        ],
       },
       premium: {
         name: 'Fauteuil',
         price: '2 500 FCFA / mois',
-        tagline: 'Zéro pub pour vous et tous vos invités',
-        perks: ['Jusqu’à 10 places', 'Qualité 1080p', 'Bibliothèque 50 Go', 'Zéro publicité pour toute la salle'],
+        tagline: 'Salles élargies et ambiances vidéo Live',
+        perks: [
+          'Jusqu’à 10 places · Salles illimitées',
+          'Fonds d’écran Live (.mp4 & Pinterest vidéo)',
+          'Qualité 1080p HD · Stockage 50 Go',
+          'Zéro publicité pour toute la salle',
+        ],
       },
       loge: {
         name: 'Loge',
         price: '5 000 FCFA / mois',
-        tagline: 'L’expérience cinéma complète en groupe',
-        perks: ['Jusqu’à 20 places', 'Réactions 3D exclusives (Abeille, Action !)', 'Code de salle personnalisé', 'Priorité en file d’attente'],
+        tagline: 'Personnages 3D animés & expérience complète',
+        perks: [
+          'Jusqu’à 20 places · Fonds Live inclus',
+          'Personnages 3D animés en salle & galerie',
+          'Réactions 3D exclusives (Abeille, Action !)',
+          'Code de salle personnalisé',
+        ],
       },
       creator: {
         name: 'Créateur',
         price: '7 500 FCFA / mois',
         tagline: 'Organisez de grandes projections publiques',
-        perks: ['Jusqu’à 30 places', 'Co-hôtes multiples', 'Séances programmées & rappels', 'Stockage 250 Go'],
+        perks: [
+          'Jusqu’à 30 places · Persos 3D & Fonds Live',
+          'Co-hôtes multiples',
+          'Séances programmées & rappels',
+          'Stockage 250 Go',
+        ],
       },
       studio: {
         name: 'Studio',
         price: '15 000 FCFA / mois',
         tagline: 'Pour les ciné-clubs et communautés',
-        perks: ['Jusqu’à 50 places', 'Qualité 4K HDR', 'Support prioritaire', 'Tous les avantages Créateur'],
+        perks: [
+          'Jusqu’à 50 places · Qualité 4K HDR',
+          'Tous les persos 3D & fonds Live illimités',
+          'Support prioritaire',
+          'Tous les avantages Créateur',
+        ],
       },
       vvip: {
         name: 'VVIP à vie',
@@ -341,8 +386,8 @@ export const COPY = {
         tagline: 'Paiement unique, accès illimité permanent',
         perks: [
           'Accès permanent sans abonnement',
-          'Jusqu’à 50 places & qualité 4K HDR',
-          'Tous les packs 3D & réactions inclus',
+          'Jusqu’à 50 places · 4K HDR · 500 Go',
+          'Persos 3D, Fonds Live & tous les packs inclus',
           'Badge doré VVIP & support direct',
         ],
       },
@@ -587,32 +632,57 @@ export const COPY = {
       free: {
         name: 'Strapontin',
         price: 'Free',
-        tagline: 'Discover watch parties with friends',
-        perks: ['2 seats per room', '1 active room at a time', '720p playback', 'Basic reactions'],
+        tagline: 'Discover watch parties for two',
+        perks: [
+          '2 seats per room · 1 active room',
+          '720p playback · Profile photo only',
+          'Static backgrounds (no live video or 3D)',
+          'PopcornPlay Anime & basic reactions',
+        ],
       },
       premium: {
         name: 'Fauteuil',
         price: '2,500 FCFA / mo',
-        tagline: 'Ad-free for you and all your guests',
-        perks: ['Up to 10 seats', '1080p HD', '50 GB library', 'Zero ads for everyone in your room'],
+        tagline: 'Bigger rooms & live video ambiances',
+        perks: [
+          'Up to 10 seats · Unlimited rooms',
+          'Live video backgrounds (.mp4 & Pinterest)',
+          '1080p HD · 50 GB storage',
+          'Zero ads for everyone in your room',
+        ],
       },
       loge: {
         name: 'Loge',
         price: '5,000 FCFA / mo',
-        tagline: 'The complete group cinema experience',
-        perks: ['Up to 20 seats', 'Exclusive 3D reactions (Bee, Clapper)', 'Custom room codes', 'Queue priority'],
+        tagline: 'Animated 3D characters & complete group mode',
+        perks: [
+          'Up to 20 seats · Live backgrounds included',
+          'Animated 3D characters in seats & gallery',
+          'Exclusive 3D reactions (Bee, Clapper)',
+          'Custom room codes',
+        ],
       },
       creator: {
         name: 'Créateur',
         price: '7,500 FCFA / mo',
         tagline: 'Host large public screenings',
-        perks: ['Up to 30 seats', 'Multiple co-hosts', 'Scheduled premieres & reminders', '250 GB storage'],
+        perks: [
+          'Up to 30 seats · 3D chars & Live backgrounds',
+          'Multiple co-hosts',
+          'Scheduled premieres & reminders',
+          '250 GB storage',
+        ],
       },
       studio: {
         name: 'Studio',
         price: '15,000 FCFA / mo',
         tagline: 'Built for film clubs & communities',
-        perks: ['Up to 50 seats', '4K HDR ready', 'Priority support', 'All Créateur features'],
+        perks: [
+          'Up to 50 seats · 4K HDR ready',
+          'All 3D characters & Live backgrounds',
+          'Priority support',
+          'All Créateur features',
+        ],
       },
       vvip: {
         name: 'VVIP Lifetime',
@@ -620,8 +690,8 @@ export const COPY = {
         tagline: 'One-time payment, permanent unlimited access',
         perks: [
           'Permanent access with no recurring fees',
-          'Up to 50 seats & 4K HDR ready',
-          'All 3D packs & reactions included',
+          'Up to 50 seats · 4K HDR · 500 GB',
+          '3D chars, Live backgrounds & all packs included',
           'Golden VVIP badge & direct support',
         ],
       },

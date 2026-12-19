@@ -304,7 +304,7 @@ export function Ambient({
   cinema?: boolean;
   themeId?: BackgroundThemeId;
 }) {
-  const { backgroundTheme, customBackgroundUrl } = usePopcorn();
+  const { backgroundTheme, customBackgroundUrl, canUseLiveBg } = usePopcorn();
   const preset = getBackgroundPreset(themeId ?? backgroundTheme);
   const [customFailed, setCustomFailed] = React.useState(false);
 
@@ -313,15 +313,16 @@ export function Ambient({
   }, [customBackgroundUrl]);
 
   const hasValidCustom = Boolean(customBackgroundUrl && !customFailed);
-  const activeVideoUrl = hasValidCustom
-    ? isVideoBackgroundUrl(customBackgroundUrl)
+  const customIsVideo = hasValidCustom && isVideoBackgroundUrl(customBackgroundUrl);
+  const activeVideoUrl = canUseLiveBg
+    ? customIsVideo
       ? customBackgroundUrl!
-      : null
-    : preset.mediaType === 'video' && preset.videoUrl
-      ? preset.videoUrl
-      : null;
+      : !hasValidCustom && preset.mediaType === 'video' && preset.videoUrl
+        ? preset.videoUrl
+        : null
+    : null;
 
-  const activeImageUrl = hasValidCustom && !activeVideoUrl ? customBackgroundUrl! : preset.imageUrl;
+  const activeImageUrl = hasValidCustom && !customIsVideo ? customBackgroundUrl! : preset.imageUrl;
 
   return (
     <div className="fixed inset-0 pointer-events-none overflow-hidden z-0 transition-opacity duration-300">

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Loader2, Move, Search, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, Check, Crown, Loader2, Lock, Move, Search, Sparkles, X } from 'lucide-react';
 import {
   CHARACTER_CATEGORIES,
   CHARACTER_PRESETS,
@@ -14,7 +14,7 @@ import { SketchfabCharacterGallery, SketchfabLiveViewport } from './SketchfabVie
 const PAGE_SIZE = 24;
 
 export function CharactersGalleryView() {
-  const { profile, updateProfile, setActiveTab } = usePopcorn();
+  const { profile, canUse3DChars, updateProfile, setActiveTab } = usePopcorn();
   const [selectedCategory, setSelectedCategory] = useState<'Tout' | CharacterCategory>('Tout');
   const [search, setSearch] = useState('');
   const [remoteResults, setRemoteResults] = useState<CharacterPreset[] | null>(null);
@@ -39,6 +39,52 @@ export function CharactersGalleryView() {
   }, [selectedCategory, search, remoteResults]);
 
   if (!profile) return null;
+
+  if (!canUse3DChars) {
+    return (
+      <div className="w-full space-y-5 pb-10">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('settings')}
+            className="min-h-[38px] px-3.5 py-2 rounded-full glass-clear hover:bg-white/20 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Retour</span>
+          </button>
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-white flex items-center gap-2">
+            <Lock className="w-5 h-5 text-amber-300 shrink-0" />
+            <span>Personnages 3D réservés</span>
+          </h1>
+        </div>
+
+        <div className="liquid-glass-card rounded-[24px] p-6 sm:p-10 text-center space-y-4 border border-amber-300/30">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-[#6C151E]/85 border border-amber-300/40 text-amber-300 flex items-center justify-center">
+            <Crown className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5 max-w-lg mx-auto">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+              Débloquez les {CHARACTER_PRESETS.length} personnages 3D animés
+            </h2>
+            <p className="text-xs sm:text-sm text-white/75">
+              Les comptes gratuits affichent uniquement leur photo de profil sur les fauteuils. Passez au plan{' '}
+              <span className="text-[#F5DABF] font-bold">Loge (5 000 FCFA/mois)</span>,{' '}
+              <span className="text-amber-300 font-bold">VVIP à vie</span> ou débloquez le{' '}
+              <span className="text-[#F5DABF] font-bold">Pack Personnages 3D (1 200 FCFA)</span> pour équiper un avatar 3D animé.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('profile')}
+            className="px-6 py-3 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer transition-colors"
+          >
+            <Crown className="w-4 h-4" />
+            <span>Voir les plans &amp; débloquer</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const visibleCharacters = filteredCharacters.slice(0, visibleCount);
   const remainingCount = Math.max(0, filteredCharacters.length - visibleCharacters.length);

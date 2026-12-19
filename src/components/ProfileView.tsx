@@ -59,6 +59,7 @@ export function ProfileView() {
     t,
     profile,
     effectivePlan,
+    canUse3DChars,
     rooms,
     mediaFiles,
     watchlistIds,
@@ -193,7 +194,7 @@ export function ProfileView() {
       {/* Identity Hero Card */}
       <div className="liquid-glass-card rounded-[22px] sm:rounded-[24px] p-4 sm:p-6 flex flex-col sm:flex-row items-center gap-4 sm:gap-6">
         <div className="relative shrink-0">
-          {activeCharacter ? (
+          {activeCharacter && canUse3DChars ? (
             <div className="rounded-[22px] p-0.5 ring-2 ring-[#F5DABF]/50 gold-glow overflow-hidden bg-[#120d11]">
               <SketchfabLiveViewport
                 uid={activeCharacter.uid}
@@ -263,7 +264,11 @@ export function ProfileView() {
               className="text-xs font-semibold text-[#F5DABF] hover:underline cursor-pointer inline-flex items-center gap-1"
             >
               <Sparkles className="w-3 h-3" />
-              <span>Explorer les {CHARACTER_PRESETS.length} personnages 3D</span>
+              <span>
+                {canUse3DChars
+                  ? `Explorer les ${CHARACTER_PRESETS.length} personnages 3D`
+                  : `Personnages 3D (dès Loge / Pack 3D)`}
+              </span>
             </button>
           </div>
         </div>
@@ -368,7 +373,7 @@ export function ProfileView() {
               <span>Pass Soirée · Sans abonnement</span>
             </div>
             <h3 className="font-display font-bold text-lg text-white">
-              Débloquez 10 places + 1080p pendant 24h pour {formatFcfa(PASS_24H_PRICE_FCFA)}
+              Débloquez 10 places + 1080p + Fonds Live pendant 24h pour {formatFcfa(PASS_24H_PRICE_FCFA)}
             </h3>
             <p className="text-xs text-white/75">
               Idéal pour une soirée entre amis ou un marathon d’animés. Paiement simple Wave, Orange Money, MTN MoMo ou WhatsApp.

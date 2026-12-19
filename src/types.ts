@@ -4,6 +4,7 @@ export type RoomStatus = 'scheduled' | 'live' | 'ended';
 export type SourceType = 'upload' | 'stream_url' | 'embed_url';
 export type SourceProvider =
   | 'direct'
+  | 'animesama'
   | 'popcorn_hd'
   | 'frembed'
   | 'cineflix'

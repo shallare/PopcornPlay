@@ -33,10 +33,10 @@ export interface CosmeticPack {
 export const COSMETIC_PACKS: CosmeticPack[] = [
   {
     id: 'pack_cinema_vip',
-    name: 'Pack Ambiance Ciné VIP',
+    name: 'Pack Fonds Live & Ambiance VIP',
     priceFcfa: 1000,
-    description: 'Fonds live néon exclusifs et thème salle velours doré.',
-    perks: ['3 fonds vidéo boucle exclusifs', 'Cadre profil or', 'Badge Mécène Ciné'],
+    description: 'Débloque les arrière-plans vidéo Live (.mp4 & Pinterest) même en plan gratuit.',
+    perks: ['Fonds vidéo Live en boucle débloqués', 'Lien Pinterest vidéo personnalisé', 'Badge Mécène Ciné'],
     accent: 'from-[#6C151E] to-[#B45309]',
   },
   {
@@ -49,10 +49,10 @@ export const COSMETIC_PACKS: CosmeticPack[] = [
   },
   {
     id: 'pack_anime_night',
-    name: 'Pack Soirée Anime & Tokyo',
+    name: 'Pack Personnages 3D & Anime',
     priceFcfa: 1200,
-    description: 'Personnalisation pensée pour les marathons d’animés.',
-    perks: ['Sélection d’avatars 3D dédiée', 'Bannière Tokyo Night', 'Badge Otaku Club'],
+    description: 'Débloque l’accès aux personnages 3D animés dans la galerie et sur vos fauteuils.',
+    perks: ['Tous les personnages 3D débloqués', 'Personnage assis animé en salle', 'Badge Otaku Club'],
     accent: 'from-[#0F766E] to-[#1E3A8A]',
   },
 ];
