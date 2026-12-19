@@ -9,6 +9,7 @@ import {
   Headphones,
   Image as ImageIcon,
   Link as LinkIcon,
+  Loader2,
   Lock,
   Mic,
   MicOff,
@@ -108,7 +109,9 @@ export function SettingsView() {
   const [sendingFriend, setSendingFriend] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
   const [customUrlInput, setCustomUrlInput] = useState(customBackgroundUrl ?? '');
-  const [bgPeriodFilter, setBgPeriodFilter] = useState<'all' | 'day' | 'night'>('all');
+  const [bgPeriodFilter, setBgPeriodFilter] = useState<'all' | 'day' | 'night' | 'video'>('all');
+  const [resolvingBg, setResolvingBg] = useState(false);
+  const [bgFeedback, setBgFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const activeCharacter = resolveCharacterByAvatarUrl(profile?.avatar_url);
   // Put selected character first in the Settings scrollable row (16 live 3D avatars shown inline, 62 via "Voir tout")
@@ -164,15 +167,56 @@ export function SettingsView() {
     window.setTimeout(() => setFriendFeedback(null), 3500);
   };
 
-  const handleApplyCustomBg = (e: React.FormEvent) => {
+  const handleApplyCustomBg = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = customUrlInput.trim();
     if (!trimmed) {
       setCustomBackgroundUrl(null);
+      setBgFeedback(null);
       return;
     }
-    if (/^https?:\/\//i.test(trimmed)) {
+    if (trimmed.startsWith('/assets/') || trimmed.startsWith('/api/background/stream')) {
       setCustomBackgroundUrl(trimmed);
+      setBgFeedback({ ok: true, text: 'Arrière-plan appliqué sans audio en boucle.' });
+      return;
+    }
+    if (!/^https?:\/\//i.test(trimmed)) {
+      setBgFeedback({ ok: false, text: 'Entrez un lien https:// valide (Pinterest, .mp4 ou image).' });
+      return;
+    }
+    setResolvingBg(true);
+    setBgFeedback(null);
+    try {
+      const resp = await fetch(`/api/background/resolve?url=${encodeURIComponent(trimmed)}`);
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        mediaType?: 'video' | 'image';
+        url?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok || !data.url) {
+        setBgFeedback({
+          ok: false,
+          text: data.error ?? 'Impossible de résoudre cette URL (essayez un autre lien Pinterest ou .mp4).',
+        });
+        return;
+      }
+      setCustomBackgroundUrl(data.url);
+      setCustomUrlInput(data.url);
+      setBgFeedback({
+        ok: true,
+        text:
+          data.mediaType === 'video'
+            ? 'Vidéo live détectée et appliquée en boucle sans audio !'
+            : 'Image personnalisée appliquée en arrière-plan !',
+      });
+    } catch {
+      setBgFeedback({
+        ok: false,
+        text: 'Erreur réseau lors de la résolution du média.',
+      });
+    } finally {
+      setResolvingBg(false);
     }
   };
 
@@ -289,6 +333,7 @@ export function SettingsView() {
           {(
             [
               { id: 'all', label: 'Toutes les ambiances', icon: Sparkles },
+              { id: 'video', label: 'Vidéos Live (.mp4)', icon: Video },
               { id: 'day', label: 'Journée', icon: Sun },
               { id: 'night', label: 'Soirée & Nuit', icon: Moon },
             ] as const
@@ -315,34 +360,66 @@ export function SettingsView() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {BACKGROUND_PRESETS.filter((bg) =>
-            bgPeriodFilter === 'all' ? true : bg.period === bgPeriodFilter
+            bgPeriodFilter === 'all'
+              ? true
+              : bgPeriodFilter === 'video'
+                ? bg.mediaType === 'video'
+                : bg.period === bgPeriodFilter
           ).map((bg) => {
             const active = !customBackgroundUrl && backgroundTheme === bg.id;
+            const isVideo = bg.mediaType === 'video' && Boolean(bg.videoUrl);
             return (
               <button
                 key={bg.id}
                 type="button"
-                onClick={() => setBackgroundTheme(bg.id)}
+                onClick={() => {
+                  setCustomBackgroundUrl(null);
+                  setBgFeedback(null);
+                  setBackgroundTheme(bg.id);
+                }}
                 className={`group relative rounded-[18px] overflow-hidden text-left transition-all cursor-pointer ${
                   active
                     ? 'ring-2 ring-[#F5DABF] gold-glow'
                     : 'ring-1 ring-white/18 hover:ring-white/40'
                 }`}
               >
-                <div className="h-24 w-full relative overflow-hidden">
-                  <img
-                    src={bg.imageUrl}
-                    alt={bg.name}
-                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                  />
+                <div className="h-24 w-full relative overflow-hidden bg-black/50">
+                  {isVideo ? (
+                    <video
+                      src={bg.videoUrl}
+                      poster={bg.imageUrl}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      preload="metadata"
+                      className="w-full h-full object-cover pointer-events-none transition-transform duration-300 group-hover:scale-105"
+                    />
+                  ) : (
+                    <img
+                      src={bg.imageUrl}
+                      alt={bg.name}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    />
+                  )}
                   <div className="absolute inset-0" style={{ background: bg.overlayCss }} />
-                  <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-md text-[10px] font-semibold text-white/90 inline-flex items-center gap-1">
-                    {bg.period === 'day' ? (
-                      <Sun className="w-2.5 h-2.5 text-[#F5DABF]" />
+                  <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[10px] font-semibold text-white/90 inline-flex items-center gap-1">
+                    {isVideo ? (
+                      <>
+                        <Video className="w-2.5 h-2.5 text-[#F5DABF]" />
+                        <span>Live .mp4</span>
+                      </>
+                    ) : bg.period === 'day' ? (
+                      <>
+                        <Sun className="w-2.5 h-2.5 text-[#F5DABF]" />
+                        <span>Jour</span>
+                      </>
                     ) : (
-                      <Moon className="w-2.5 h-2.5 text-[#F5DABF]" />
+                      <>
+                        <Moon className="w-2.5 h-2.5 text-[#F5DABF]" />
+                        <span>Nuit</span>
+                      </>
                     )}
-                    <span>{bg.period === 'day' ? 'Jour' : 'Nuit'}</span>
                   </span>
                   {active && (
                     <span className="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-[#F5DABF] text-[#1C1410] text-[10px] font-bold inline-flex items-center gap-1 shadow">
@@ -360,33 +437,41 @@ export function SettingsView() {
           })}
         </div>
 
-        {/* Live Cinema Backdrops + Custom Image URL (Pinterest / Web) */}
+        {/* Live Cinema Backdrops + Custom Video / Pinterest / Web URL */}
         <div className="pt-4 border-t border-white/12 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold uppercase tracking-wider text-[#F5DABF] flex items-center gap-1.5">
               <LinkIcon className="w-3.5 h-3.5" />
-              Image Live Cinéma ou URL Pinterest / Web
+              Vidéo Live (.mp4), Pinterest (pin.it) ou Image URL
             </p>
             <span className="text-[11px] text-white/60">
-              Collez une image directe (i.pinimg.com, Unsplash, TMDB…)
+              Sans audio en boucle · Ex: https://pin.it/3kYjfchXu ou lien .mp4 direct
             </span>
           </div>
 
           <form onSubmit={handleApplyCustomBg} className="flex flex-col sm:flex-row gap-2">
             <input
-              type="url"
+              type="text"
               value={customUrlInput}
               onChange={(e) => setCustomUrlInput(e.target.value)}
-              placeholder="https://i.pinimg.com/originals/... ou URL d’image directe"
+              placeholder="https://pin.it/3kYjfchXu, lien Pinterest vidéo, .mp4 direct ou image…"
               className="flex-1 px-3.5 py-2.5 rounded-[14px] bg-black/30 border border-white/18 text-xs text-white placeholder:text-white/50 focus:outline-none focus:border-[#F5DABF]/60"
             />
             <button
               type="submit"
-              className="px-4 py-2.5 rounded-[14px] bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold cursor-pointer shrink-0 transition-colors"
+              disabled={resolvingBg}
+              className="px-4 py-2.5 rounded-[14px] bg-white text-[#1C1410] hover:bg-[#F5DABF] disabled:opacity-60 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
             >
-              Appliquer ce fond
+              {resolvingBg && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{resolvingBg ? 'Résolution...' : 'Appliquer ce fond'}</span>
             </button>
           </form>
+
+          {bgFeedback && (
+            <p className={`text-xs font-semibold ${bgFeedback.ok ? 'text-[#F5DABF]' : 'text-rose-300'}`}>
+              {bgFeedback.text}
+            </p>
+          )}
 
           {liveBackdrops.length > 0 && (
             <div className="space-y-2">

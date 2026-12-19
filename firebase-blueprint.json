@@ -276,7 +276,7 @@
     },
     "RoomMember": {
       "title": "RoomMember",
-      "description": "Participant seated inside a cinema room with seat index, role, and microphone state.",
+      "description": "Participant seated inside a cinema room with seat index (0-49 standard, up to 99 for admin overflow), role, and microphone state.",
       "type": "object",
       "properties": {
         "roomId": { "type": "string", "minLength": 1, "maxLength": 128 },

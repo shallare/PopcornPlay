@@ -29,6 +29,7 @@ import { getCopy, planCapacity } from '../i18n';
 import { auth, db, googleProvider, handleFirestoreError, isAbortError, OperationType } from '../lib/firebase';
 import type {
   AudioMode,
+  BillingCycle,
   CatalogItem,
   ContinueWatchingItem,
   FriendItem,
@@ -37,9 +38,14 @@ import type {
   LanguageCode,
   MediaFileItem,
   MemberRole,
+  PaymentConfig,
+  PaymentItemType,
+  PaymentMethodId,
+  PaymentRequestItem,
   PlanTier,
   PlaybackState,
   Profile,
+  PromoCodeItem,
   ResolvedSourceOption,
   Room,
   RoomInviteItem,
@@ -131,11 +137,48 @@ interface PopcornContextValue {
   preferredQuality: '1080p' | '720p' | '480p';
   autoplayNext: boolean;
   isAdmin: boolean;
+  effectivePlan: PlanTier;
+  paymentConfig: PaymentConfig;
+  paymentRequests: PaymentRequestItem[];
+  promoCodes: PromoCodeItem[];
   friends: FriendItem[];
   incomingFriendRequests: FriendRequestItem[];
   outgoingFriendRequests: FriendRequestItem[];
   roomInvites: RoomInviteItem[];
   pendingResumePrefs: ResumePrefs | null;
+  savePaymentConfig: (cfg: Omit<PaymentConfig, 'updatedAt'>) => Promise<boolean>;
+  submitPaymentRequest: (input: {
+    plan: PlanTier;
+    itemType: PaymentItemType;
+    itemId: string;
+    itemLabel: string;
+    billingCycle: BillingCycle;
+    amountFcfa: number;
+    method: PaymentMethodId;
+    referenceCode: string;
+    payerPhone: string;
+    txReference: string;
+  }) => Promise<{ ok: boolean; message: string; emailed?: boolean; configured?: boolean }>;
+  reviewPaymentRequest: (req: PaymentRequestItem, approve: boolean, adminNote?: string) => Promise<boolean>;
+  createPromoCode: (input: {
+    code: string;
+    plan: PlanTier;
+    itemType: 'subscription' | 'pass_24h';
+    durationDays: number;
+    maxUses: number;
+    note: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  deletePromoCode: (code: string) => Promise<void>;
+  redeemPromoCode: (code: string) => Promise<{ ok: boolean; message: string }>;
+  schedulePremiere: (input: {
+    title: string;
+    category: string;
+    scheduledAtIso: string;
+    capacity?: number;
+    posterUrl?: string | null;
+    contentType?: 'movie' | 'tv';
+  }) => Promise<Room | null>;
+  startScheduledRoom: (roomId: string) => Promise<void>;
   setActiveTab: (tab: ActiveTab) => void;
   setSearchQuery: (q: string) => void;
   setHomeFilter: (f: HomeFilter) => void;
@@ -175,7 +218,13 @@ interface PopcornContextValue {
   removeContinueWatchingItem: (id: string) => Promise<void>;
   clearContinueWatching: () => Promise<void>;
   setRoomCapacity: (roomId: string, capacity: number) => Promise<void>;
-  updateRoomSource: (roomId: string, sourceType: SourceType, sourceUrl: string, provider?: SourceProvider) => Promise<void>;
+  updateRoomSource: (
+    roomId: string,
+    sourceType: SourceType,
+    sourceUrl: string,
+    provider?: SourceProvider,
+    episodeMeta?: { season: number; episode: number; resetPosition?: boolean }
+  ) => Promise<void>;
   updatePlayback: (roomId: string, patch: Partial<PlaybackState>) => Promise<void>;
   toggleMic: (roomId: string) => Promise<void>;
   hostMuteMember: (roomId: string, userId: string, muted: boolean) => Promise<void>;
@@ -276,7 +325,7 @@ function mapMemberDoc(d: DocumentData): RoomMember {
       username: String(d.username ?? 'membre'),
       display_name: String(d.displayName ?? 'Membre'),
       avatar_url: typeof d.avatarUrl === 'string' ? d.avatarUrl : null,
-      plan: (['free', 'premium', 'loge', 'creator', 'studio'].includes(String(d.plan))
+      plan: (['free', 'premium', 'loge', 'creator', 'studio', 'vvip'].includes(String(d.plan))
         ? d.plan
         : 'free') as PlanTier,
     },
@@ -407,11 +456,31 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   const [roomInvites, setRoomInvites] = useState<RoomInviteItem[]>([]);
   const [presenceTick, setPresenceTick] = useState(0);
   const [pendingResumePrefs, setPendingResumePrefs] = useState<ResumePrefs | null>(null);
+  const [paymentConfig, setPaymentConfig] = useState<PaymentConfig>({
+    waveNumber: '',
+    waveLink: '',
+    orangeMoneyNumber: '',
+    mtnMomoNumber: '',
+    moovMoneyNumber: '',
+    whatsappNumber: '',
+    instructions:
+      'Envoyez le montant exact via Mobile Money, puis renseignez votre numéro et la référence de transaction. Validation manuelle rapide par l’administrateur.',
+  });
+  const [paymentRequests, setPaymentRequests] = useState<PaymentRequestItem[]>([]);
+  const [promoCodes, setPromoCodes] = useState<PromoCodeItem[]>([]);
 
   const fetchedMemberRoomsRef = useRef<Set<string>>(new Set());
   const isAdmin = Boolean(
     authUser?.email && authUser.email.toLowerCase() === ADMIN_EMAIL
   );
+  const effectivePlan = useMemo<PlanTier>(() => {
+    if (isAdmin) return 'studio';
+    if (!profile) return 'free';
+    if (profile.pass_expires_at && profile.pass_expires_at > Date.now() && profile.plan === 'free') {
+      return 'premium';
+    }
+    return profile.plan;
+  }, [isAdmin, profile]);
 
   // Unified spatial glassmorphism theme
   useEffect(() => {
@@ -456,7 +525,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     const adminUser = Boolean(emailStr && emailStr.toLowerCase() === ADMIN_EMAIL);
     const mappedPlan = adminUser
       ? 'studio'
-      : ((['free', 'premium', 'loge', 'creator', 'studio'].includes(String(d.plan))
+      : ((['free', 'premium', 'loge', 'creator', 'studio', 'vvip'].includes(String(d.plan))
           ? d.plan
           : 'free') as PlanTier);
     setProfile({
@@ -465,6 +534,10 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       display_name: String(d.displayName ?? 'Membre PopcornPlay'),
       avatar_url: typeof d.avatarUrl === 'string' ? d.avatarUrl : CHARACTER_PRESETS[0].avatarUrl,
       plan: mappedPlan,
+      pass_expires_at: typeof d.passExpiresAt === 'number' ? d.passExpiresAt : null,
+      owned_packs: Array.isArray(d.ownedPacks)
+        ? d.ownedPacks.filter((x): x is string => typeof x === 'string')
+        : [],
       country: String(d.country ?? 'CI'),
       created_at: toIsoString(d.createdAt),
       is_admin: adminUser,
@@ -682,6 +755,125 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, uid, isAdmin]);
 
+  // 3b. Manual no-KYC Payment Config, Payment Requests & Admin Promo Codes listeners
+  useEffect(() => {
+    if (!authReady || !uid) {
+      setPaymentRequests([]);
+      setPromoCodes([]);
+      return;
+    }
+
+    const unsubCfg = onSnapshot(
+      doc(db, 'paymentConfig', 'public'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const d = snap.data();
+        setPaymentConfig({
+          waveNumber: String(d.waveNumber ?? ''),
+          waveLink: String(d.waveLink ?? ''),
+          orangeMoneyNumber: String(d.orangeMoneyNumber ?? ''),
+          mtnMomoNumber: String(d.mtnMomoNumber ?? ''),
+          moovMoneyNumber: String(d.moovMoneyNumber ?? ''),
+          whatsappNumber: String(d.whatsappNumber ?? ''),
+          instructions: String(d.instructions ?? ''),
+          updatedAt: toIsoString(d.updatedAt),
+        });
+      },
+      () => {
+        // Payment config may not be created yet by admin
+      }
+    );
+
+    const reqQuery = isAdmin
+      ? query(collection(db, 'paymentRequests'), limit(100))
+      : query(collection(db, 'paymentRequests'), where('userId', '==', uid), limit(30));
+
+    const unsubReqs = onSnapshot(
+      reqQuery,
+      (snap) => {
+        const list: PaymentRequestItem[] = snap.docs
+          .map((ds) => {
+            const d = ds.data();
+            return {
+              id: String(d.id ?? ds.id),
+              userId: String(d.userId ?? ''),
+              username: String(d.username ?? ''),
+              displayName: String(d.displayName ?? ''),
+              plan: (['free', 'premium', 'loge', 'creator', 'studio', 'vvip'].includes(String(d.plan))
+                ? d.plan
+                : 'premium') as PlanTier,
+              itemType: (['subscription', 'pass_24h', 'pack', 'promo_code'].includes(String(d.itemType))
+                ? d.itemType
+                : 'subscription') as PaymentItemType,
+              itemId: String(d.itemId ?? ''),
+              itemLabel: String(d.itemLabel ?? ''),
+              billingCycle: (['monthly', 'annual', 'lifetime', 'once'].includes(String(d.billingCycle))
+                ? d.billingCycle
+                : 'monthly') as BillingCycle,
+              amountFcfa: Number(d.amountFcfa ?? 0),
+              method: (['wave', 'orange_money', 'mtn_momo', 'moov_money', 'whatsapp', 'promo_code'].includes(
+                String(d.method)
+              )
+                ? d.method
+                : 'wave') as PaymentMethodId,
+              referenceCode: String(d.referenceCode ?? ''),
+              payerPhone: String(d.payerPhone ?? ''),
+              txReference: String(d.txReference ?? ''),
+              status: (['pending', 'approved', 'rejected'].includes(String(d.status))
+                ? d.status
+                : 'pending') as PaymentRequestItem['status'],
+              adminNote: String(d.adminNote ?? ''),
+              createdAt: toIsoString(d.createdAt),
+              updatedAt: toIsoString(d.updatedAt),
+            };
+          })
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setPaymentRequests(list);
+      },
+      (error) => {
+        if (!isAbortError(error)) console.warn('[paymentRequests]', error);
+      }
+    );
+
+    const unsubPromos = isAdmin
+      ? onSnapshot(
+          query(collection(db, 'promoCodes'), limit(100)),
+          (snap) => {
+            const list: PromoCodeItem[] = snap.docs
+              .map((ds) => {
+                const d = ds.data();
+                return {
+                  code: String(d.code ?? ds.id),
+                  plan: (['premium', 'loge', 'creator', 'studio', 'vvip'].includes(String(d.plan))
+                    ? d.plan
+                    : 'premium') as PlanTier,
+                  itemType: (d.itemType === 'pass_24h' ? 'pass_24h' : 'subscription') as
+                    | 'subscription'
+                    | 'pass_24h',
+                  durationDays: Number(d.durationDays ?? 30),
+                  maxUses: Number(d.maxUses ?? 1),
+                  usedCount: Number(d.usedCount ?? 0),
+                  active: Boolean(d.active),
+                  note: String(d.note ?? ''),
+                  createdAt: toIsoString(d.createdAt),
+                };
+              })
+              .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+            setPromoCodes(list);
+          },
+          () => {
+            // ignore
+          }
+        )
+      : () => {};
+
+    return () => {
+      unsubCfg();
+      unsubReqs();
+      unsubPromos();
+    };
+  }, [authReady, uid, isAdmin]);
+
   // Merge room maps and attach members
   const rawRoomDocs = useMemo(() => {
     const merged: Record<string, DocumentData> = {
@@ -714,10 +906,10 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
 
     if (liveIds.length === 0) return;
 
-    liveIds.slice(0, 12).forEach((roomId) => {
+    const targetIds = isAdmin ? liveIds : liveIds.slice(0, 12);
+    targetIds.forEach((roomId) => {
       fetchedMemberRoomsRef.current.add(roomId);
-      const path = `rooms/${roomId}/members`;
-      void getDocs(query(collection(db, 'rooms', roomId, 'members'), limit(25)))
+      void getDocs(query(collection(db, 'rooms', roomId, 'members'), limit(isAdmin ? 100 : 25)))
         .then((snap) => {
           const list = snap.docs.map((ds) => mapMemberDoc(ds.data()));
           setMembersByRoom((prev) => ({ ...prev, [roomId]: list }));
@@ -725,9 +917,8 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         .catch(() => {
           // Ignore if room access revoked concurrently
         });
-      void path;
     });
-  }, [authReady, uid, rawRoomDocs]);
+  }, [authReady, uid, isAdmin, rawRoomDocs]);
 
   // Live onSnapshot for currently active CinemaRoom document & members subcollection
   const activeRoomId = useMemo(() => {
@@ -742,7 +933,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     if (!authReady || !uid || !activeRoomId) return;
     const membersPath = `rooms/${activeRoomId}/members`;
     const unsubMembers = onSnapshot(
-      query(collection(db, 'rooms', activeRoomId, 'members'), limit(50)),
+      query(collection(db, 'rooms', activeRoomId, 'members'), limit(100)),
       (snap) => {
         const list = snap.docs.map((ds) => mapMemberDoc(ds.data()));
         setMembersByRoom((prev) => ({ ...prev, [activeRoomId]: list }));
@@ -773,13 +964,14 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, uid, activeRoomId]);
 
-  // Host Join Requests live listener for user's live private rooms
+  // Host Join Requests live listener for user's live private rooms (or all live private rooms for Admin)
   const hostedLivePrivateIds = useMemo(() => {
-    return Object.values(hostedRoomsMap)
+    const sourceDocs = isAdmin ? rawRoomDocs.slice(0, 25) : Object.values(hostedRoomsMap);
+    return sourceDocs
       .filter((d) => d.status === 'live' && d.visibility === 'private')
       .map((d) => String(d.id ?? ''))
       .filter(Boolean);
-  }, [hostedRoomsMap]);
+  }, [isAdmin, rawRoomDocs, hostedRoomsMap]);
 
   const hostedPrivateKey = hostedLivePrivateIds.join(',');
 
@@ -1440,7 +1632,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   };
 
   const setPlan = (plan: PlanTier) => {
-    if (!uid) return;
+    if (!uid || !isAdmin) return;
     void updateDoc(doc(db, 'users', uid), {
       plan,
       updatedAt: serverTimestamp(),
@@ -1449,13 +1641,372 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const savePaymentConfig = async (cfg: Omit<PaymentConfig, 'updatedAt'>): Promise<boolean> => {
+    if (!uid || !isAdmin) return false;
+    try {
+      await setDoc(doc(db, 'paymentConfig', 'public'), {
+        waveNumber: cfg.waveNumber.trim().slice(0, 64),
+        waveLink: cfg.waveLink.trim().slice(0, 300),
+        orangeMoneyNumber: cfg.orangeMoneyNumber.trim().slice(0, 64),
+        mtnMomoNumber: cfg.mtnMomoNumber.trim().slice(0, 64),
+        moovMoneyNumber: cfg.moovMoneyNumber.trim().slice(0, 64),
+        whatsappNumber: cfg.whatsappNumber.trim().slice(0, 64),
+        instructions: cfg.instructions.trim().slice(0, 500),
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, 'paymentConfig/public');
+      return false;
+    }
+  };
+
+  const submitPaymentRequest = async (input: {
+    plan: PlanTier;
+    itemType: PaymentItemType;
+    itemId: string;
+    itemLabel: string;
+    billingCycle: BillingCycle;
+    amountFcfa: number;
+    method: PaymentMethodId;
+    referenceCode: string;
+    payerPhone: string;
+    txReference: string;
+  }): Promise<{ ok: boolean; message: string; emailed?: boolean; configured?: boolean }> => {
+    if (!uid || !profile) return { ok: false, message: 'Connexion requise.' };
+    const id = sanitizeId(`pay-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+    try {
+      await setDoc(doc(db, 'paymentRequests', id), {
+        id,
+        userId: uid,
+        username: profile.username.slice(0, 64),
+        displayName: profile.display_name.slice(0, 80),
+        plan: input.plan,
+        itemType: input.itemType,
+        itemId: input.itemId.slice(0, 64),
+        itemLabel: input.itemLabel.slice(0, 120),
+        billingCycle: input.billingCycle,
+        amountFcfa: Math.max(0, Math.round(input.amountFcfa)),
+        method: input.method,
+        referenceCode: input.referenceCode.trim().slice(0, 24),
+        payerPhone: input.payerPhone.trim().slice(0, 40),
+        txReference: input.txReference.trim().slice(0, 120),
+        status: 'pending',
+        adminNote: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      let emailed = false;
+      let configured = false;
+      try {
+        const resp = await fetch('/api/payments/notify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            referenceCode: input.referenceCode.trim(),
+            itemLabel: input.itemLabel,
+            username: profile.username,
+            displayName: profile.display_name,
+            amountFcfa: input.amountFcfa,
+            method: input.method,
+            payerPhone: input.payerPhone.trim(),
+            txReference: input.txReference.trim(),
+          }),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { emailed?: boolean; configured?: boolean };
+          emailed = Boolean(data.emailed);
+          configured = Boolean(data.configured);
+        }
+      } catch {
+        // email alert is best-effort; Firestore request is already saved
+      }
+      return {
+        ok: true,
+        emailed,
+        configured,
+        message: emailed
+          ? 'Demande envoyée et l’administrateur a été alerté par e-mail !'
+          : 'Demande enregistrée ! Vous pouvez aussi prévenir l’admin par e-mail ou WhatsApp.',
+      };
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.CREATE, `paymentRequests/${id}`);
+      return { ok: false, message: 'Impossible d’envoyer la demande pour le moment.' };
+    }
+  };
+
+  const reviewPaymentRequest = async (
+    req: PaymentRequestItem,
+    approve: boolean,
+    adminNote = ''
+  ): Promise<boolean> => {
+    if (!uid || !isAdmin) return false;
+    try {
+      const batch = writeBatch(db);
+      const reqRef = doc(db, 'paymentRequests', req.id);
+      batch.update(reqRef, {
+        status: approve ? 'approved' : 'rejected',
+        adminNote: adminNote.trim().slice(0, 240),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (approve) {
+        const userRef = doc(db, 'users', req.userId);
+        const userSnap = await getDoc(userRef);
+        if (userSnap.exists()) {
+          const userData = userSnap.data();
+          const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+          if (req.itemType === 'pack') {
+            const existingPacks = Array.isArray(userData.ownedPacks)
+              ? userData.ownedPacks.filter((x: unknown): x is string => typeof x === 'string')
+              : [];
+            if (!existingPacks.includes(req.itemId)) {
+              patch.ownedPacks = [...existingPacks, req.itemId].slice(0, 50);
+            }
+          } else if (req.itemType === 'pass_24h') {
+            const baseMs =
+              typeof userData.passExpiresAt === 'number' && userData.passExpiresAt > Date.now()
+                ? userData.passExpiresAt
+                : Date.now();
+            patch.passExpiresAt = baseMs + 24 * 60 * 60 * 1000;
+          } else {
+            const nextPlan = req.plan === 'free' ? 'premium' : req.plan;
+            patch.plan = nextPlan;
+            if (nextPlan === 'vvip') {
+              const existingPacks = Array.isArray(userData.ownedPacks)
+                ? userData.ownedPacks.filter((x: unknown): x is string => typeof x === 'string')
+                : [];
+              const merged = Array.from(
+                new Set([...existingPacks, 'pack_cinema_vip', 'pack_reactions_3d', 'pack_anime_night'])
+              ).slice(0, 50);
+              patch.ownedPacks = merged;
+            }
+          }
+          batch.update(userRef, patch);
+        }
+        if (req.method === 'promo_code' && req.txReference) {
+          const codeKey = req.txReference.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (codeKey.length >= 4 && codeKey.length <= 16) {
+            const pSnap = await getDoc(doc(db, 'promoCodes', codeKey));
+            if (pSnap.exists()) {
+              const curUsed = Number(pSnap.data().usedCount ?? 0);
+              batch.update(doc(db, 'promoCodes', codeKey), {
+                usedCount: Math.min(10000, curUsed + 1),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        }
+      }
+
+      await batch.commit();
+      return true;
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `paymentRequests/${req.id}`);
+      return false;
+    }
+  };
+
+  const createPromoCode = async (input: {
+    code: string;
+    plan: PlanTier;
+    itemType: 'subscription' | 'pass_24h';
+    durationDays: number;
+    maxUses: number;
+    note: string;
+  }): Promise<{ ok: boolean; message: string }> => {
+    if (!uid || !isAdmin) return { ok: false, message: 'Action réservée à l’admin.' };
+    const cleanCode = input.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 16);
+    if (cleanCode.length < 4) return { ok: false, message: 'Code trop court (minimum 4 caractères).' };
+    try {
+      await setDoc(doc(db, 'promoCodes', cleanCode), {
+        code: cleanCode,
+        plan: input.plan === 'free' ? 'premium' : input.plan,
+        itemType: input.itemType,
+        durationDays: Math.max(1, Math.min(365, Math.round(input.durationDays))),
+        maxUses: Math.max(1, Math.min(10000, Math.round(input.maxUses))),
+        usedCount: 0,
+        active: true,
+        note: input.note.trim().slice(0, 160),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, message: `Code ${cleanCode} créé.` };
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.CREATE, `promoCodes/${cleanCode}`);
+      return { ok: false, message: 'Impossible de créer ce code.' };
+    }
+  };
+
+  const deletePromoCode = async (code: string) => {
+    if (!uid || !isAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'promoCodes', code));
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.DELETE, `promoCodes/${code}`);
+    }
+  };
+
+  const redeemPromoCode = async (rawCode: string): Promise<{ ok: boolean; message: string }> => {
+    if (!uid || !profile) return { ok: false, message: 'Connexion requise.' };
+    const cleanCode = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanCode.length < 4 || cleanCode.length > 16) {
+      return { ok: false, message: 'Format de code invalide.' };
+    }
+    try {
+      const snap = await getDoc(doc(db, 'promoCodes', cleanCode));
+      if (!snap.exists()) return { ok: false, message: 'Code introuvable ou expiré.' };
+      const d = snap.data();
+      if (!d.active || Number(d.usedCount ?? 0) >= Number(d.maxUses ?? 1)) {
+        return { ok: false, message: 'Ce code a déjà été entièrement utilisé.' };
+      }
+      const plan = (['premium', 'loge', 'creator', 'studio', 'vvip'].includes(String(d.plan))
+        ? d.plan
+        : 'premium') as PlanTier;
+      const itemType = d.itemType === 'pass_24h' ? 'pass_24h' : 'subscription';
+      const id = sanitizeId(`promo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+      await setDoc(doc(db, 'paymentRequests', id), {
+        id,
+        userId: uid,
+        username: profile.username.slice(0, 64),
+        displayName: profile.display_name.slice(0, 80),
+        plan,
+        itemType,
+        itemId: cleanCode,
+        itemLabel: `Code cadeau ${cleanCode} (${itemType === 'pass_24h' ? 'Pass 24h' : plan.toUpperCase()})`,
+        billingCycle: 'once',
+        amountFcfa: 0,
+        method: 'promo_code',
+        referenceCode: cleanCode,
+        payerPhone: '',
+        txReference: cleanCode,
+        status: 'pending',
+        adminNote: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      void fetch('/api/payments/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          referenceCode: cleanCode,
+          itemLabel: `Code cadeau ${cleanCode} (${itemType === 'pass_24h' ? 'Pass 24h' : plan.toUpperCase()})`,
+          username: profile.username,
+          displayName: profile.display_name,
+          amountFcfa: 0,
+          method: 'promo_code',
+          payerPhone: '',
+          txReference: cleanCode,
+        }),
+      }).catch(() => {});
+      return { ok: true, message: `Code ${cleanCode} vérifié ! Activation en attente par l’admin.` };
+    } catch {
+      return { ok: false, message: 'Impossible de vérifier ce code.' };
+    }
+  };
+
+  const schedulePremiere = async (input: {
+    title: string;
+    category: string;
+    scheduledAtIso: string;
+    capacity?: number;
+    posterUrl?: string | null;
+    contentType?: 'movie' | 'tv';
+  }): Promise<Room | null> => {
+    if (!uid || !profile) return null;
+    const id = sanitizeId(`room-prem-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`);
+    const code = generateRoomCode();
+    const maxCap = isAdmin ? 50 : planCapacity(effectivePlan);
+    const capacity = Math.round(Math.min(maxCap, Math.max(2, input.capacity ?? maxCap)));
+    const safeTitle = (input.title.trim() || 'Séance Programmée').slice(0, 180);
+    const payload = {
+      id,
+      code,
+      hostId: uid,
+      hostUsername: profile.username.slice(0, 64),
+      hostDisplayName: profile.display_name.slice(0, 80),
+      title: safeTitle,
+      category: (input.category || 'Drame').slice(0, 48),
+      season: input.contentType === 'tv' ? 1 : null,
+      episode: input.contentType === 'tv' ? 1 : null,
+      visibility: 'public' as const,
+      status: 'scheduled' as const,
+      capacity,
+      sourceType: 'stream_url' as const,
+      sourceProvider: 'direct',
+      sourceUrl: SAMPLE_STREAMS.sintelHd,
+      posterUrl: input.posterUrl ? input.posterUrl.slice(0, 1000) : null,
+      tmdbId: null,
+      tmdbNumericId: null,
+      youtubeKey: null,
+      contentType: input.contentType ?? 'movie',
+      playbackStatus: 'paused' as const,
+      playbackPosition: 0,
+      playbackDuration: 600,
+      playbackUpdatedAt: Date.now(),
+      scheduledAt: input.scheduledAtIso,
+      startedAt: input.scheduledAtIso,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'rooms', id), payload);
+      batch.set(doc(db, 'roomCodes', code), {
+        code,
+        roomId: id,
+        hostId: uid,
+        visibility: 'public',
+        status: 'scheduled',
+        capacity,
+        title: safeTitle,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return mapRoomDoc({ ...payload, createdAt: new Date().toISOString() }, []);
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.CREATE, `rooms/${id}`);
+      return null;
+    }
+  };
+
+  const startScheduledRoom = async (roomId: string) => {
+    if (!uid) return;
+    const room = roomsRef.current.find((r) => r.id === roomId);
+    if (!room || (room.host_id !== uid && !isAdmin)) return;
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'rooms', roomId), {
+        status: 'live',
+        updatedAt: serverTimestamp(),
+      });
+      if (room.code) {
+        batch.update(doc(db, 'roomCodes', room.code), {
+          status: 'live',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      openRoom(room.code);
+    } catch (error) {
+      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
+    }
+  };
+
   const createRoom = async (input: CreateRoomInput): Promise<Room | null> => {
     if (!uid || !profile) return null;
+    if (!isAdmin && effectivePlan === 'free') {
+      const hasActiveHostedRoom = roomsRef.current.some(
+        (r) => r.host_id === uid && r.status !== 'ended'
+      );
+      if (hasActiveHostedRoom) return null;
+    }
     const code = (
       input.customCode?.trim().replace(/[^A-Za-z0-9]/g, '').toUpperCase() || generateRoomCode()
     ).slice(0, 12);
     const id = sanitizeId(`room-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
-    const maxCap = planCapacity(profile.plan);
+    const maxCap = isAdmin ? 50 : planCapacity(effectivePlan);
     const capacity = Math.round(Math.min(maxCap, Math.max(2, input.capacity)));
     const sourceProvider =
       input.sourceProvider ??
@@ -1617,7 +2168,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     // 3. Load members & seat user if not already seated
     let existingMembers: RoomMember[] = [];
     try {
-      const membersSnap = await getDocs(query(collection(db, 'rooms', roomId, 'members'), limit(50)));
+      const membersSnap = await getDocs(query(collection(db, 'rooms', roomId, 'members'), limit(100)));
       existingMembers = membersSnap.docs.map((ds) => mapMemberDoc(ds.data()));
     } catch (error) {
       if (isAbortError(error)) return { ok: false, reason: 'not_found' };
@@ -1648,6 +2199,14 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         if (!takenSeats.has(i)) {
           nextSeat = i;
           break;
+        }
+      }
+      if (nextSeat === -1 && isAdmin) {
+        for (let i = capacity; i < 100; i++) {
+          if (!takenSeats.has(i)) {
+            nextSeat = i;
+            break;
+          }
         }
       }
       if (nextSeat === -1) {
@@ -1726,7 +2285,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
 
       if (accept) {
         const room = rooms.find((r) => r.id === req.room_id);
-        const cap = room?.capacity ?? 10;
+        const cap = isAdmin ? Math.max(room?.capacity ?? 10, 100) : (room?.capacity ?? 10);
         const taken = new Set((room?.members ?? []).map((m) => m.seat_index));
         let seat = 0;
         while (taken.has(seat) && seat < cap) seat++;
@@ -1814,7 +2373,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
 
   const clearEndedRooms = async () => {
     if (!uid) return;
-    const ended = rooms.filter((r) => r.status === 'ended' && r.host_id === uid);
+    const ended = rooms.filter((r) => r.status === 'ended' && (isAdmin || r.host_id === uid));
     if (ended.length === 0) return;
     try {
       const batch = writeBatch(db);
@@ -1884,21 +2443,31 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       roomId: string,
       sourceType: SourceType,
       sourceUrl: string,
-      provider?: SourceProvider
+      provider?: SourceProvider,
+      episodeMeta?: { season: number; episode: number; resetPosition?: boolean }
     ) => {
       if (!uid) return;
       const room = roomsRef.current.find((r) => r.id === roomId);
       if (!room || room.status === 'ended') return;
       const normalizedProvider = provider === 'popcorn_hd' ? 'direct' : provider;
+      const payload: Record<string, unknown> = {
+        sourceType,
+        sourceProvider: (normalizedProvider ?? room.source_provider ?? 'direct').slice(0, 32),
+        sourceUrl: sourceUrl.trim().slice(0, 1000),
+        playbackStatus: 'playing',
+        playbackUpdatedAt: Date.now(),
+        updatedAt: serverTimestamp(),
+      };
+      if (episodeMeta) {
+        payload.season = Math.max(1, Math.round(episodeMeta.season));
+        payload.episode = Math.max(1, Math.round(episodeMeta.episode));
+        if (episodeMeta.resetPosition) {
+          payload.playbackPosition = 0;
+          payload.playbackDuration = 600;
+        }
+      }
       try {
-        await updateDoc(doc(db, 'rooms', roomId), {
-          sourceType,
-          sourceProvider: (normalizedProvider ?? room.source_provider ?? 'direct').slice(0, 32),
-          sourceUrl: sourceUrl.trim().slice(0, 1000),
-          playbackStatus: 'playing',
-          playbackUpdatedAt: Date.now(),
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'rooms', roomId), payload);
       } catch (error) {
         if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
       }
@@ -2005,21 +2574,53 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const moveSeat = async (roomId: string, seatIndex: number) => {
-    if (!uid) return;
-    const room = rooms.find((r) => r.id === roomId);
-    if (!room || room.status === 'ended') return;
-    if (seatIndex < 0 || seatIndex >= room.capacity) return;
-    if (room.members.some((m) => m.seat_index === seatIndex)) return;
-    try {
-      await updateDoc(doc(db, 'rooms', roomId, 'members', uid), {
-        seatIndex: Math.round(seatIndex),
-        updatedAt: serverTimestamp(),
+  const moveSeat = useCallback(
+    async (roomId: string, seatIndex: number) => {
+      if (!uid) return;
+      const room = roomsRef.current.find((r) => r.id === roomId);
+      if (!room || room.status === 'ended') return;
+      const cleanSeat = Math.round(seatIndex);
+      const maxAllowedSeat = isAdmin ? Math.max(room.capacity, 100) : room.capacity;
+      if (cleanSeat < 0 || cleanSeat >= maxAllowedSeat) return;
+      if (room.members.some((m) => m.seat_index === cleanSeat)) return;
+
+      const prevSeat = room.members.find((m) => m.user_id === uid)?.seat_index;
+      setMembersByRoom((prev) => {
+        const list = prev[roomId];
+        if (!list) return prev;
+        return {
+          ...prev,
+          [roomId]: list.map((m) =>
+            m.user_id === uid ? { ...m, seat_index: cleanSeat } : m
+          ),
+        };
       });
-    } catch (error) {
-      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}/members/${uid}`);
-    }
-  };
+
+      try {
+        await updateDoc(doc(db, 'rooms', roomId, 'members', uid), {
+          seatIndex: cleanSeat,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        if (prevSeat != null) {
+          setMembersByRoom((prev) => {
+            const list = prev[roomId];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [roomId]: list.map((m) =>
+                m.user_id === uid ? { ...m, seat_index: prevSeat } : m
+              ),
+            };
+          });
+        }
+        if (!isAbortError(error)) {
+          handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}/members/${uid}`);
+        }
+      }
+    },
+    [uid, isAdmin]
+  );
 
   const toggleWatchlist = async (catalogId: string) => {
     if (!uid) return;
@@ -2505,11 +3106,23 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         preferredQuality,
         autoplayNext,
         isAdmin,
+        effectivePlan,
+        paymentConfig,
+        paymentRequests,
+        promoCodes,
         friends,
         incomingFriendRequests,
         outgoingFriendRequests,
         roomInvites,
         pendingResumePrefs,
+        savePaymentConfig,
+        submitPaymentRequest,
+        reviewPaymentRequest,
+        createPromoCode,
+        deletePromoCode,
+        redeemPromoCode,
+        schedulePremiere,
+        startScheduledRoom,
         setActiveTab,
         setSearchQuery,
         setHomeFilter,

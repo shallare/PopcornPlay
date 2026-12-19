@@ -1,12 +1,18 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  Award,
   Check,
+  Clock,
+  Copy,
+  Crown,
   Diamond,
   Edit3,
   FileText,
+  Gift,
   HelpCircle,
   Infinity as InfinityIcon,
   LogOut,
+  MessageCircle,
   MessageSquare,
   Scale,
   Send,
@@ -17,12 +23,24 @@ import {
   Ticket,
   Trophy,
   X,
+  Zap,
 } from 'lucide-react';
 import { CHARACTER_PRESETS, resolveCharacterByAvatarUrl } from '../data/characters';
+import {
+  computeUserBadges,
+  COSMETIC_PACKS,
+  formatFcfa,
+  getPlanPrice,
+  getReferralCode,
+  PASS_24H_PRICE_FCFA,
+  VVIP_LIFETIME_PRICE_FCFA,
+} from '../data/monetization';
 import { PLAN_ORDER } from '../i18n';
 import { usePopcorn } from '../store/usePopcornStore';
-import type { PlanTier } from '../types';
+import type { BillingCycle, PlanTier } from '../types';
+import { AdminPaymentsPanel } from './AdminPaymentsPanel';
 import { CharacterAvatar } from './CharacterAvatar';
+import { PaymentCheckoutModal, type CheckoutTarget } from './PaymentCheckoutModal';
 import { SketchfabLiveViewport } from './SketchfabViewport';
 
 const PLAN_ICONS: Record<PlanTier, React.ComponentType<{ className?: string }>> = {
@@ -31,6 +49,7 @@ const PLAN_ICONS: Record<PlanTier, React.ComponentType<{ className?: string }>> 
   loge: Diamond,
   creator: Trophy,
   studio: InfinityIcon,
+  vvip: Crown,
 };
 
 type LegalSupportTab = 'support' | 'privacy' | 'legal' | 'confidentiality';
@@ -39,13 +58,16 @@ export function ProfileView() {
   const {
     t,
     profile,
+    effectivePlan,
     rooms,
     mediaFiles,
     watchlistIds,
     friends,
     isAdmin,
     lang,
+    paymentRequests,
     setPlan,
+    redeemPromoCode,
     updateProfile,
     signOut,
     setActiveTab,
@@ -54,18 +76,44 @@ export function ProfileView() {
   const [editing, setEditing] = useState(false);
   const [draftName, setDraftName] = useState(profile?.display_name ?? '');
   const [draftUser, setDraftUser] = useState(profile?.username ?? '');
-  const [draftCountry, setDraftCountry] = useState(profile?.country ?? 'FR');
+  const [draftCountry, setDraftCountry] = useState(profile?.country ?? 'CI');
+
+  const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
+  const [checkoutTarget, setCheckoutTarget] = useState<CheckoutTarget | null>(null);
+  const [promoInput, setPromoInput] = useState('');
+  const [promoMsg, setPromoMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [promoLoading, setPromoLoading] = useState(false);
+  const [copiedRef, setCopiedRef] = useState(false);
 
   const [legalTab, setLegalTab] = useState<LegalSupportTab>('support');
   const [supportTopic, setSupportTopic] = useState('Lecture & Sources vidéo');
   const [supportMessage, setSupportMessage] = useState('');
   const [ticketReceipt, setTicketReceipt] = useState<string | null>(null);
 
+  const hostedCount = rooms.filter((r) => r.host_id === profile?.id).length;
+  const ownedPacks = profile?.owned_packs ?? [];
+  const badges = useMemo(
+    () =>
+      computeUserBadges({
+        hostedCount,
+        friendsCount: friends.length,
+        watchlistCount: watchlistIds.length,
+        effectivePlan,
+        ownedPacksCount: ownedPacks.length,
+      }),
+    [hostedCount, friends.length, watchlistIds.length, effectivePlan, ownedPacks.length]
+  );
+
   if (!profile) return null;
 
-  const PlanIcon = PLAN_ICONS[profile.plan];
-  const hostedCount = rooms.filter((r) => r.host_id === profile.id).length;
+  const PlanIcon = PLAN_ICONS[effectivePlan];
   const activeCharacter = resolveCharacterByAvatarUrl(profile.avatar_url);
+  const referralCode = getReferralCode(profile.username, profile.id);
+  const referralLink = `${window.location.origin}/?ref=${referralCode}`;
+  const passActive = Boolean(profile.pass_expires_at && profile.pass_expires_at > Date.now());
+  const passHoursLeft = passActive
+    ? Math.max(1, Math.ceil(((profile.pass_expires_at as number) - Date.now()) / 3600000))
+    : 0;
 
   const saveEdit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,6 +125,30 @@ export function ProfileView() {
     setEditing(false);
   };
 
+  const handlePromoRedeem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!promoInput.trim() || promoLoading) return;
+    setPromoLoading(true);
+    setPromoMsg(null);
+    try {
+      const res = await redeemPromoCode(promoInput);
+      setPromoMsg({ ok: res.ok, text: res.message });
+      if (res.ok) setPromoInput('');
+    } finally {
+      setPromoLoading(false);
+    }
+  };
+
+  const handleCopyReferral = async () => {
+    try {
+      await navigator.clipboard.writeText(referralLink);
+    } catch {
+      // ignore
+    }
+    setCopiedRef(true);
+    window.setTimeout(() => setCopiedRef(false), 2000);
+  };
+
   const handleSupportSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!supportMessage.trim()) return;
@@ -85,13 +157,15 @@ export function ProfileView() {
     setSupportMessage('');
   };
 
+  const myRequests = paymentRequests.filter((r) => r.userId === profile.id);
+
   return (
     <div className="w-full space-y-5 sm:space-y-6 pb-10">
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">{t.profile.title}</h1>
           <p className="text-xs sm:text-sm text-white/75 mt-1">
-            Identité PopcornPlay, abonnement, service client et engagements légaux
+            Identité PopcornPlay, abonnements, boutique 3D, parrainage et assistance
           </p>
         </div>
 
@@ -155,8 +229,14 @@ export function ProfileView() {
               </span>
             )}
             <span className="px-2.5 py-0.5 rounded-full bg-[#6C151E]/80 text-[#F5DABF] text-[11px] font-bold">
-              {t.plans[profile.plan].name}
+              {t.plans[effectivePlan].name}
             </span>
+            {passActive && (
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 text-[11px] font-bold inline-flex items-center gap-1">
+                <Clock className="w-3 h-3" />
+                Pass 24h · {passHoursLeft}h
+              </span>
+            )}
             {activeCharacter && (
               <span className="px-2.5 py-0.5 rounded-full glass-clear text-[11px] font-semibold text-white/90 inline-flex items-center gap-1">
                 <Sparkles className="w-3 h-3 text-[#F5DABF]" />
@@ -222,21 +302,160 @@ export function ProfileView() {
         </button>
       </div>
 
-      {/* Plans */}
-      <section className="space-y-3">
-        <h2 className="text-xs font-bold uppercase tracking-wider text-white/70">
-          {t.profile.sectionSub}
+      {/* Admin-Only Payment Verification & Mobile Money Config */}
+      {isAdmin && <AdminPaymentsPanel />}
+
+      {/* Badges Strip */}
+      <section className="space-y-2.5">
+        <h2 className="text-xs font-bold uppercase tracking-wider text-white/70 flex items-center gap-1.5">
+          <Award className="w-4 h-4 text-[#F5DABF]" />
+          <span>Mes badges de cinéphile</span>
         </h2>
+        <div className="flex flex-wrap gap-2">
+          {badges.map((b) => (
+            <div
+              key={b.id}
+              title={b.detail}
+              className={`px-3 py-2 rounded-2xl text-xs flex items-center gap-2 border ${
+                b.unlocked
+                  ? 'bg-[#6C151E]/55 border-[#F5DABF]/45 text-white'
+                  : 'bg-white/5 border-white/10 text-white/45'
+              }`}
+            >
+              <Award className={`w-3.5 h-3.5 ${b.unlocked ? 'text-[#F5DABF]' : 'text-white/35'}`} />
+              <div>
+                <p className="font-bold leading-none">{b.label}</p>
+                <p className="text-[10px] opacity-75 mt-0.5">{b.detail}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Pass Soirée 24h + Subscriptions */}
+      <section className="space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-white/70">
+            {t.profile.sectionSub}
+          </h2>
+          <div className="inline-flex items-center p-1 rounded-full bg-black/35 border border-white/12">
+            <button
+              type="button"
+              onClick={() => setBillingCycle('monthly')}
+              className={`px-3 py-1 rounded-full text-[11px] font-bold cursor-pointer transition-all ${
+                billingCycle === 'monthly' ? 'bg-white text-[#1C1410]' : 'text-white/75 hover:text-white'
+              }`}
+            >
+              Mensuel
+            </button>
+            <button
+              type="button"
+              onClick={() => setBillingCycle('annual')}
+              className={`px-3 py-1 rounded-full text-[11px] font-bold cursor-pointer transition-all ${
+                billingCycle === 'annual' ? 'bg-[#F5DABF] text-[#1C1410]' : 'text-white/75 hover:text-white'
+              }`}
+            >
+              Annuel (-20 %)
+            </button>
+          </div>
+        </div>
+
+        {/* Pass Soirée 24h Quick Offer */}
+        <div className="rounded-[22px] p-4 sm:p-5 bg-gradient-to-r from-[#6C151E]/85 via-[#4A0F18]/85 to-[#2D1418]/85 border border-[#F5DABF]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#F5DABF]">
+              <Zap className="w-3.5 h-3.5" />
+              <span>Pass Soirée · Sans abonnement</span>
+            </div>
+            <h3 className="font-display font-bold text-lg text-white">
+              Débloquez 10 places + 1080p pendant 24h pour {formatFcfa(PASS_24H_PRICE_FCFA)}
+            </h3>
+            <p className="text-xs text-white/75">
+              Idéal pour une soirée entre amis ou un marathon d’animés. Paiement simple Wave, Orange Money, MTN MoMo ou WhatsApp.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setCheckoutTarget({
+                plan: 'premium',
+                itemType: 'pass_24h',
+                itemId: 'pass_24h',
+                itemLabel: 'Pass Soirée 24h (10 places · 1080p)',
+                billingCycle: 'once',
+                amountFcfa: PASS_24H_PRICE_FCFA,
+              })
+            }
+            className="px-5 py-2.5 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white font-bold text-xs shrink-0 cursor-pointer transition-colors"
+          >
+            Prendre un Pass 24h
+          </button>
+        </div>
+
+        {/* Featured VVIP Lifetime Offer (60 000 FCFA) */}
+        <div className="rounded-[22px] p-4 sm:p-5 bg-gradient-to-r from-[#3B2606]/90 via-[#5A3908]/85 to-[#2D1418]/90 border border-amber-300/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 gold-glow">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+              <Crown className="w-3.5 h-3.5" />
+              <span>Accès VVIP à vie · Paiement unique</span>
+            </div>
+            <h3 className="font-display font-bold text-lg text-white">
+              Tout PopcornPlay à vie pour {formatFcfa(VVIP_LIFETIME_PRICE_FCFA)}
+            </h3>
+            <p className="text-xs text-white/80">
+              50 places, 4K HDR, 500 Go, tous les packs 3D et réactions inclus, badge doré VVIP et zéro renouvellement mensuel.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={effectivePlan === 'vvip' && !isAdmin}
+            onClick={() => {
+              if (isAdmin) {
+                setPlan('vvip');
+              } else {
+                setCheckoutTarget({
+                  plan: 'vvip',
+                  itemType: 'subscription',
+                  itemId: 'vvip',
+                  itemLabel: 'Accès VVIP à vie (Paiement unique)',
+                  billingCycle: 'lifetime',
+                  amountFcfa: VVIP_LIFETIME_PRICE_FCFA,
+                });
+              }
+            }}
+            className="px-5 py-2.5 rounded-full bg-amber-300 text-[#1C1410] hover:bg-amber-200 disabled:opacity-60 font-extrabold text-xs shrink-0 cursor-pointer transition-colors"
+          >
+            {effectivePlan === 'vvip' && !isAdmin
+              ? 'VVIP actif'
+              : isAdmin
+                ? 'Activer VVIP (Admin)'
+                : `Devenir VVIP · ${formatFcfa(VVIP_LIFETIME_PRICE_FCFA)}`}
+          </button>
+        </div>
+
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {PLAN_ORDER.map((id) => {
             const p = t.plans[id];
             const Icon = PLAN_ICONS[id];
-            const active = profile.plan === id;
+            const active = effectivePlan === id;
+            const amount = getPlanPrice(id, id === 'vvip' ? 'lifetime' : billingCycle);
+            const priceLabel =
+              id === 'free'
+                ? 'Gratuit'
+                : id === 'vvip'
+                  ? `${formatFcfa(amount)} · À vie`
+                  : billingCycle === 'annual'
+                    ? `${formatFcfa(amount)} / an`
+                    : `${formatFcfa(amount)} / mois`;
             return (
               <div
                 key={id}
                 className={`liquid-glass-card rounded-[22px] p-5 flex flex-col gap-3.5 transition-all ${
-                  active ? 'glass-tinted gold-glow ring-1 ring-[#F5DABF]/45' : ''
+                  active
+                    ? 'glass-tinted gold-glow ring-1 ring-[#F5DABF]/45'
+                    : id === 'vvip'
+                      ? 'ring-1 ring-amber-300/45 bg-amber-500/10'
+                      : ''
                 }`}
               >
                 <div className="flex items-center justify-between">
@@ -254,7 +473,7 @@ export function ProfileView() {
 
                 <div>
                   <h3 className="font-display font-bold text-lg text-white">{p.name}</h3>
-                  <p className="text-sm font-bold text-white tabular-nums">{p.price}</p>
+                  <p className="text-sm font-bold text-white tabular-nums">{priceLabel}</p>
                   <p className="text-xs text-white/65 mt-1">{p.tagline}</p>
                 </div>
 
@@ -267,13 +486,29 @@ export function ProfileView() {
                   ))}
                 </ul>
 
-                {!active && (
+                {!active && id !== 'free' && (
                   <button
                     type="button"
-                    onClick={() => setPlan(id)}
+                    onClick={() => {
+                      if (isAdmin) {
+                        setPlan(id);
+                      } else {
+                        setCheckoutTarget({
+                          plan: id,
+                          itemType: 'subscription',
+                          itemId: id,
+                          itemLabel:
+                            id === 'vvip'
+                              ? 'Accès VVIP à vie (Paiement unique)'
+                              : `Abonnement ${p.name} (${billingCycle === 'annual' ? 'Annuel -20%' : 'Mensuel'})`,
+                          billingCycle: id === 'vvip' ? 'lifetime' : billingCycle,
+                          amountFcfa: amount,
+                        });
+                      }
+                    }}
                     className="w-full py-2.5 rounded-full bg-white/15 hover:bg-white hover:text-[#1C1410] text-white text-xs font-bold transition-all cursor-pointer"
                   >
-                    {t.profile.choosePlan}
+                    {isAdmin ? 'Activer (Admin)' : t.profile.choosePlan}
                   </button>
                 )}
               </div>
@@ -281,6 +516,166 @@ export function ProfileView() {
           })}
         </div>
       </section>
+
+      {/* Cosmetic Packs Boutique */}
+      <section className="space-y-3">
+        <h2 className="text-xs font-bold uppercase tracking-wider text-white/70 flex items-center gap-1.5">
+          <Sparkles className="w-4 h-4 text-[#F5DABF]" />
+          <span>Boutique Packs 3D & Ambiances</span>
+        </h2>
+        <div className="grid sm:grid-cols-3 gap-4">
+          {COSMETIC_PACKS.map((pack) => {
+            const owned = isAdmin || effectivePlan === 'vvip' || ownedPacks.includes(pack.id);
+            return (
+              <div key={pack.id} className="liquid-glass-card rounded-[22px] p-4 flex flex-col gap-3">
+                <div className={`h-2 rounded-full bg-gradient-to-r ${pack.accent}`} />
+                <div className="space-y-1 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display font-bold text-sm text-white">{pack.name}</h3>
+                    <span className="text-xs font-bold text-[#F5DABF] tabular-nums">
+                      {formatFcfa(pack.priceFcfa)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-white/65 leading-snug">{pack.description}</p>
+                  <ul className="space-y-1 pt-1">
+                    {pack.perks.map((pk) => (
+                      <li key={pk} className="text-[11px] text-white/80 flex items-center gap-1.5">
+                        <Check className="w-3 h-3 text-[#F5DABF] shrink-0" />
+                        <span>{pk}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  disabled={owned}
+                  onClick={() =>
+                    setCheckoutTarget({
+                      plan: effectivePlan,
+                      itemType: 'pack',
+                      itemId: pack.id,
+                      itemLabel: pack.name,
+                      billingCycle: 'once',
+                      amountFcfa: pack.priceFcfa,
+                    })
+                  }
+                  className={`w-full py-2 rounded-full text-xs font-bold transition-all ${
+                    owned
+                      ? 'bg-emerald-500/20 text-emerald-200 cursor-default'
+                      : 'bg-white/12 hover:bg-white hover:text-[#1C1410] text-white cursor-pointer'
+                  }`}
+                >
+                  {owned ? 'Débloqué' : 'Débloquer ce pack'}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Referral & Promo Code Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="liquid-glass-card rounded-[22px] p-5 space-y-3">
+          <div className="space-y-1">
+            <h3 className="font-display font-bold text-base text-white flex items-center gap-2">
+              <MessageCircle className="w-4 h-4 text-emerald-300" />
+              <span>Parrainage · 1 ami = 7 jours Fauteuil offerts</span>
+            </h3>
+            <p className="text-xs text-white/70">
+              Partagez votre lien sur WhatsApp ou TikTok pour agrandir vos soirées cinéma gratuitement.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 bg-black/35 border border-white/15 rounded-full px-3.5 py-2">
+            <span className="font-mono text-xs text-[#F5DABF] truncate flex-1">{referralLink}</span>
+            <button
+              type="button"
+              onClick={handleCopyReferral}
+              className="px-3 py-1 rounded-full bg-white/12 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              {copiedRef ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedRef ? 'Copié' : 'Copier'}</span>
+            </button>
+          </div>
+          <a
+            href={`https://wa.me/?text=${encodeURIComponent(
+              `Rejoins mes soirées cinéma & animés synchronisés en 3D sur PopcornPlay ! Utilise mon lien : ${referralLink}`
+            )}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-600/80 hover:bg-emerald-500 text-white text-xs font-bold"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>Inviter sur WhatsApp</span>
+          </a>
+        </div>
+
+        <form onSubmit={handlePromoRedeem} className="liquid-glass-card rounded-[22px] p-5 space-y-3">
+          <div className="space-y-1">
+            <h3 className="font-display font-bold text-base text-white flex items-center gap-2">
+              <Gift className="w-4 h-4 text-[#F5DABF]" />
+              <span>Code Promo ou Carte Cadeau</span>
+            </h3>
+            <p className="text-xs text-white/70">
+              Vous avez reçu un code revendeur ou concours ? Saisissez-le ici pour activer votre avantage.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <input
+              value={promoInput}
+              onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+              placeholder="EX : VIP2026"
+              className="flex-1 min-w-0 px-3.5 py-2 rounded-full bg-black/35 border border-white/20 font-mono text-xs text-white uppercase focus:outline-none focus:border-[#F5DABF]"
+            />
+            <button
+              type="submit"
+              disabled={promoLoading || !promoInput.trim()}
+              className="px-4 py-2 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] disabled:opacity-50 text-xs font-bold cursor-pointer shrink-0"
+            >
+              Valider
+            </button>
+          </div>
+          {promoMsg && (
+            <p className={`text-xs font-semibold ${promoMsg.ok ? 'text-emerald-300' : 'text-[#E0745E]'}`}>
+              {promoMsg.text}
+            </p>
+          )}
+        </form>
+      </div>
+
+      {/* User's Payment Requests Status */}
+      {!isAdmin && myRequests.length > 0 && (
+        <section className="space-y-2.5">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-white/70">
+            Mes demandes de paiement & codes
+          </h2>
+          <div className="space-y-2">
+            {myRequests.map((req) => (
+              <div
+                key={req.id}
+                className="liquid-glass-card rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <p className="font-bold text-white">{req.itemLabel}</p>
+                  <p className="text-white/65">
+                    Réf <span className="font-mono text-[#F5DABF]">{req.referenceCode}</span> · {formatFcfa(req.amountFcfa)}
+                  </p>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                    req.status === 'approved'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : req.status === 'rejected'
+                        ? 'bg-[#E0745E]/20 text-[#E0745E]'
+                        : 'bg-amber-400/20 text-amber-200'
+                  }`}
+                >
+                  {req.status === 'approved' ? 'Activé' : req.status === 'rejected' ? 'Refusé' : 'En attente'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Customer Support, Privacy Policy, Legal Notices & Confidentiality */}
       <section className="space-y-3">
@@ -327,24 +722,17 @@ export function ProfileView() {
                 </h3>
                 <div className="space-y-2.5 text-xs text-white/80 leading-relaxed">
                   <div className="glass-clear rounded-[16px] p-3.5 space-y-1">
-                    <p className="font-bold text-white">Comment changer la langue, les sous-titres ou la qualité ?</p>
+                    <p className="font-bold text-white">Comment payer sans carte bancaire ni agrégateur ?</p>
                     <p className="text-white/70">
-                      Dans la salle, ouvrez le bouton réglages en bas à droite du lecteur PopcornPlay pour basculer
-                      l’audio (FR/EN/ES), activer les sous-titres ou passer en 1080p / 720p / 480p.
+                      Choisissez une offre ou un Pass 24h, transférez via Wave, Orange Money, MTN MoMo ou Moov Money
+                      puis renseignez votre référence SMS. L’activation est validée directement par l’administrateur.
                     </p>
                   </div>
                   <div className="glass-clear rounded-[16px] p-3.5 space-y-1">
-                    <p className="font-bold text-white">Pourquoi un personnage 3D apparaît sur mon fauteuil ?</p>
+                    <p className="font-bold text-white">Comment changer d’épisode dans une salle ?</p>
                     <p className="text-white/70">
-                      Chaque spectateur assis affiche son personnage 3D choisi dans Paramètres. Vous pouvez changer de
-                      modèle à tout moment en un clic.
-                    </p>
-                  </div>
-                  <div className="glass-clear rounded-[16px] p-3.5 space-y-1">
-                    <p className="font-bold text-white">Délai de réponse du support PopcornPlay</p>
-                    <p className="text-white/70">
-                      Assistance prioritaire sous 2h pour les abonnés Loge / Créateur / Studio et sous 24h pour tous les
-                      comptes (support@popcornplay.app).
+                      Dans les salles de séries et d’animés, utilisez le bouton Épisodes dans l’en-tête ou Ép. suiv.
+                      dans la barre de lecture.
                     </p>
                   </div>
                 </div>
@@ -385,7 +773,7 @@ export function ProfileView() {
                 </button>
                 {ticketReceipt && (
                   <p className="text-xs font-semibold text-emerald-300">
-                    Demande enregistrée sous la référence #{ticketReceipt}. Notre équipe vous répondra rapidement.
+                    Demande enregistrée sous la référence #{ticketReceipt}.
                   </p>
                 )}
               </form>
@@ -397,16 +785,7 @@ export function ProfileView() {
               <h3 className="font-display text-base font-bold text-white">Politique de confidentialité</h3>
               <p>
                 PopcornPlay collecte uniquement les informations strictement nécessaires au fonctionnement de vos
-                séances sociales : nom affiché, pseudo, pays, choix d’avatar 3D et progression de lecture.
-              </p>
-              <p>
-                Les authentifications sont sécurisées via Firebase Authentication et les états de salle synchronisés
-                en temps réel sont protégés par des règles d’accès strictes limitant chaque écriture au propriétaire du
-                compte ou à l’hôte autorisé.
-              </p>
-              <p>
-                Les fichiers vidéo temporaires déposés en salle locale sont automatiquement purgés après la fin de la
-                séance. Aucune donnée personnelle n’est vendue ni cédée à des régies publicitaires tierces.
+                séances sociales et au suivi de vos demandes d’abonnement.
               </p>
             </div>
           )}
@@ -415,17 +794,8 @@ export function ProfileView() {
             <div className="glass-clear rounded-[18px] p-5 space-y-3 text-xs text-white/80 leading-relaxed">
               <h3 className="font-display text-base font-bold text-white">Mentions légales</h3>
               <p>
-                <strong>Éditeur :</strong> PopcornPlay Interactive SAS — Plateforme de cinéma social synchronisé en 3D.
-                Contact officiel : legal@popcornplay.app · support@popcornplay.app.
-              </p>
-              <p>
-                <strong>Hébergement &amp; Infrastructure :</strong> Services cloud sécurisés haute disponibilité
-                conformes aux standards européens de protection des données.
-              </p>
-              <p>
-                <strong>Crédits &amp; Ressources :</strong> Les métadonnées et affiches cinématographiques proviennent
-                de l’API TMDB (non approuvé ni certifié par TMDB). Les modèles 3D de personnages et fauteuils sont
-                intégrés à des fins d’avatar virtuel interactif dans la salle.
+                <strong>Éditeur :</strong> PopcornPlay Interactive — Plateforme de cinéma social synchronisé en 3D.
+                Contact officiel : support@popcornplay.app.
               </p>
             </div>
           )}
@@ -436,22 +806,20 @@ export function ProfileView() {
                 Confidentialité, Charte &amp; Droits RGPD
               </h3>
               <p>
-                Conformément au Règlement Général sur la Protection des Données (RGPD), vous disposez d’un droit
-                d’accès, de rectification, de portabilité et d’effacement de votre compte et de votre historique de
-                visionnage à tout moment depuis les Paramètres ou sur demande à privacy@popcornplay.app.
-              </p>
-              <p>
-                Les salles privées sont accessibles uniquement sur code d’invitation ou validation manuelle de l’hôte.
-                Le flux microphone reste coupé tant que vous n’activez pas explicitement la prise de parole.
-              </p>
-              <p>
-                Tout comportement abusif ou contenu illicite peut être signalé directement depuis la salle pour examen
-                immédiat par la modération PopcornPlay.
+                Conformément aux règles de protection des données, vous pouvez demander l’accès ou la suppression de
+                votre compte à tout moment.
               </p>
             </div>
           )}
         </div>
       </section>
+
+      {checkoutTarget && (
+        <PaymentCheckoutModal
+          target={checkoutTarget}
+          onClose={() => setCheckoutTarget(null)}
+        />
+      )}
 
       {editing && (
         <div

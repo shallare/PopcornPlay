@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createApiApp } from './server/apiApp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {
   const app = createApiApp();
@@ -18,13 +18,19 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: 'spa',
+    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: { middlewareMode: true, hmr: false, ws: false },
+        appType: 'spa',
+      })
+    );
+    vitePromise.catch((err) => {
+      console.error('Failed to initialize Vite dev server:', err);
     });
+
     app.get('/@vite/client', async (_req, res, next) => {
       try {
+        const vite = await vitePromise;
         const result = await vite.transformRequest('/@vite/client');
         if (result?.code) {
           res.type('application/javascript');
@@ -41,7 +47,15 @@ async function startServer() {
       }
       next();
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   }
 
   const server = http.createServer(app);
@@ -267,6 +281,11 @@ async function startServer() {
     }
   }, 25_000);
   wss.on('close', () => clearInterval(heartbeat));
+
+  server.on('error', (err) => {
+    console.error('HTTP server error:', err);
+    process.exit(1);
+  });
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`PopcornPlay live server & WebSocket hub running on http://0.0.0.0:${PORT}`);

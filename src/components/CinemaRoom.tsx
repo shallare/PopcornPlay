@@ -9,6 +9,9 @@ import {
   Flag,
   HelpCircle,
   KeyRound,
+  ListPlus,
+  ListVideo,
+  Loader2,
   Lock,
   Maximize2,
   Mic,
@@ -25,6 +28,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  SkipForward,
   SlidersHorizontal,
   UserCheck,
   UserPlus,
@@ -47,6 +51,7 @@ import type {
 import { Ambient, Emoji3D, formatTime } from './Brand';
 import { CharacterAvatar } from './CharacterAvatar';
 import { CinemaSeats3D } from './CinemaSeats3D';
+import { RoomQueueAndQuizModal } from './RoomQueueAndQuiz';
 import { SketchfabLiveViewport } from './SketchfabViewport';
 
 const REACTIONS: { type: ReactionType; minPlan?: 'loge' }[] = [
@@ -96,6 +101,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     setPreferredAudioLang,
     preferredQuality,
     setPreferredQuality,
+    autoplayNext,
   } = usePopcorn();
 
   const room = rooms.find((r) => r.code.toUpperCase() === roomCode.toUpperCase());
@@ -124,14 +130,26 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const screenBoxRef = useRef<HTMLDivElement>(null);
   const [isPlaying, setIsPlaying] = useState(room?.playback_state.status === 'playing');
-  const [currentTime, setCurrentTime] = useState(room?.playback_state.position ?? 0);
-  const [duration, setDuration] = useState(room?.playback_state.duration ?? 600);
   const [videoMuted, setVideoMuted] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [fallbackFullscreen, setFallbackFullscreen] = useState(false);
   const [resolvedSources, setResolvedSources] = useState<ResolvedSourceOption[]>([]);
   const [sourcePanelOpen, setSourcePanelOpen] = useState(false);
   const [playerPrefsOpen, setPlayerPrefsOpen] = useState(false);
+  const [episodePanelOpen, setEpisodePanelOpen] = useState(false);
+  const [socialModalTab, setSocialModalTab] = useState<'queue' | 'quiz' | null>(null);
+  const [autoMarathon, setAutoMarathon] = useState<boolean>(autoplayNext);
+  const [tvSeasons, setTvSeasons] = useState<{ seasonNumber: number; name: string; episodeCount: number }[]>([]);
+  const [pickerSeason, setPickerSeason] = useState<number>(room?.season ?? 1);
+  const [seasonEpisodes, setSeasonEpisodes] = useState<
+    { episodeNumber: number; name: string; overview: string; runtime: number | null; stillUrl: string | null }[]
+  >([]);
+  const [loadingEpisodes, setLoadingEpisodes] = useState(false);
+  const [switchingEpisode, setSwitchingEpisode] = useState(false);
+  const seasonsCacheRef = useRef<Record<string, { seasonNumber: number; name: string; episodeCount: number }[]>>({});
+  const episodesCacheRef = useRef<
+    Record<string, { episodeNumber: number; name: string; overview: string; runtime: number | null; stillUrl: string | null }[]>
+  >({});
   const [selectedAudioLang, setSelectedAudioLang] = useState<'fr' | 'en' | 'es'>(preferredAudioLang);
   const [selectedSubtitleLang, setSelectedSubtitleLang] = useState<'off' | 'fr' | 'en' | 'es'>('off');
   const [selectedQuality, setSelectedQuality] = useState<'1080p' | '720p' | '480p'>(preferredQuality);
@@ -141,6 +159,32 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const initializedVideoUrlRef = useRef<string | null>(null);
   const lastAppliedSyncTsRef = useRef<number>(room?.playback_state.updatedAt ?? 0);
 
+  const scrubInputRef = useRef<HTMLInputElement>(null);
+  const timeDisplayRef = useRef<HTMLSpanElement>(null);
+  const playbackPosRef = useRef<number>(room?.playback_state.position ?? 0);
+  const playbackDurRef = useRef<number>(room?.playback_state.duration ?? 600);
+  const lastIframeKnownPosRef = useRef<number>(0);
+  const lastIframeKnownAtRef = useRef<number>(0);
+  const lastIframeStatusRef = useRef<'playing' | 'paused' | null>(null);
+
+  const syncTimeDom = useCallback((pos?: number, dur?: number) => {
+    if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0) {
+      playbackDurRef.current = dur;
+    }
+    if (typeof pos === 'number' && Number.isFinite(pos) && pos >= 0) {
+      playbackPosRef.current = pos;
+    }
+    const curPos = playbackPosRef.current;
+    const curDur = Math.max(1, playbackDurRef.current);
+    if (scrubInputRef.current) {
+      scrubInputRef.current.max = String(curDur);
+      scrubInputRef.current.value = String(Math.min(curPos, curDur));
+    }
+    if (timeDisplayRef.current) {
+      timeDisplayRef.current.textContent = `${formatTime(curPos)} / ${formatTime(playbackDurRef.current)}`;
+    }
+  }, []);
+
   const isFullscreen = nativeFullscreen || fallbackFullscreen;
 
   // Reactions & Live WebSocket / Voice state
@@ -148,6 +192,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const [speakingMap, setSpeakingMap] = useState<Record<string, boolean>>({});
   const wsRef = useRef<WebSocket | null>(null);
   const isControllerRef = useRef(false);
+  const handleNextEpisodeRef = useRef<() => void>(() => {});
   const roomRef = useRef(room);
   roomRef.current = room;
   const resolvedSourcesRef = useRef(resolvedSources);
@@ -156,10 +201,6 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   selectedAudioLangRef.current = selectedAudioLang;
   const selectedSubtitleLangRef = useRef(selectedSubtitleLang);
   selectedSubtitleLangRef.current = selectedSubtitleLang;
-  const playbackPosRef = useRef(currentTime);
-  playbackPosRef.current = currentTime;
-  const playbackDurRef = useRef(duration);
-  playbackDurRef.current = duration;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
   const lastIframeSyncBroadcastAtRef = useRef(0);
@@ -203,110 +244,109 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   );
 
   const applyRemotePlayback = useCallback(
-    (pb: { status?: 'playing' | 'paused'; position?: number; duration?: number; updatedAt?: number }) => {
+    (
+      pb: { status?: 'playing' | 'paused'; position?: number; duration?: number; updatedAt?: number },
+      opts?: { forceSeek?: boolean }
+    ) => {
       if (!pb) return;
-      if (typeof pb.duration === 'number' && pb.duration > 0) setDuration(pb.duration);
+      const forceSeek = Boolean(opts?.forceSeek);
+      const nextDur = typeof pb.duration === 'number' && pb.duration > 0 ? pb.duration : undefined;
       const targetPos = computeCompensatedPos(pb);
-      if (typeof targetPos === 'number') {
-        setCurrentTime(targetPos);
-        const vid = videoRef.current;
-        if (vid && Math.abs(vid.currentTime - targetPos) > 1.3) {
+      if (typeof targetPos === 'number' || nextDur !== undefined) {
+        syncTimeDom(targetPos, nextDur);
+      }
+
+      const vid = videoRef.current;
+      if (vid && typeof targetPos === 'number') {
+        const drift = Math.abs(vid.currentTime - targetPos);
+        // Never yank a buffering player on routine heartbeats; seek immediately only on explicit forceSeek
+        const canSeek = forceSeek
+          ? drift > 1.5
+          : !vid.seeking && vid.readyState >= 3 && drift > 10.0;
+        if (canSeek) {
           vid.currentTime = targetPos;
         }
       }
+
       const activeUrl = roomRef.current?.source_url || '';
       const isCineflixUrl = activeUrl.includes('cineflix.click');
+      const isPopcorn = activeUrl.startsWith('/vl/');
+      const isYt = activeUrl.includes('youtube.com') || activeUrl.includes('youtu.be');
+      const isControlledIframe = isPopcorn || isCineflixUrl || isYt;
+
+      if (isControlledIframe) {
+        const now = Date.now();
+        const hasKnownPos = lastIframeKnownAtRef.current > 0;
+        const estIframePos = hasKnownPos
+          ? lastIframeKnownPosRef.current +
+            (lastIframeStatusRef.current === 'playing' ? (now - lastIframeKnownAtRef.current) / 1000 : 0)
+          : -1;
+        // Never spam hard seek commands on routine heartbeats when iframe hasn't reported time or drift is minor
+        const shouldSeekIframe =
+          typeof targetPos === 'number' &&
+          (forceSeek
+            ? !hasKnownPos || Math.abs(estIframePos - targetPos) > 2.0
+            : hasKnownPos && Math.abs(estIframePos - targetPos) > 12.0);
+        const shouldToggleIframeStatus =
+          (pb.status === 'playing' || pb.status === 'paused') &&
+          (forceSeek || (lastIframeStatusRef.current !== null && pb.status !== lastIframeStatusRef.current));
+
+        if (shouldSeekIframe && typeof targetPos === 'number') {
+          if (isPopcorn) {
+            iframeRef.current?.contentWindow?.postMessage(
+              { type: 'POPCORN_CTRL', action: 'seek', value: targetPos },
+              '*'
+            );
+          } else if (isCineflixUrl) {
+            iframeRef.current?.contentWindow?.postMessage(
+              { source: 'cineflix-embed', version: 1, command: 'seek', value: targetPos },
+              'https://cineflix.click'
+            );
+          } else if (isYt) {
+            iframeRef.current?.contentWindow?.postMessage(
+              JSON.stringify({ event: 'command', func: 'seekTo', args: [targetPos, true] }),
+              '*'
+            );
+          }
+          lastIframeKnownPosRef.current = targetPos;
+          lastIframeKnownAtRef.current = now;
+        }
+
+        if (shouldToggleIframeStatus && pb.status) {
+          if (isPopcorn) {
+            iframeRef.current?.contentWindow?.postMessage(
+              { type: 'POPCORN_CTRL', action: pb.status === 'playing' ? 'play' : 'pause' },
+              '*'
+            );
+          } else if (isCineflixUrl) {
+            iframeRef.current?.contentWindow?.postMessage(
+              { source: 'cineflix-embed', version: 1, command: pb.status === 'playing' ? 'play' : 'pause' },
+              'https://cineflix.click'
+            );
+          } else if (isYt) {
+            iframeRef.current?.contentWindow?.postMessage(
+              JSON.stringify({
+                event: 'command',
+                func: pb.status === 'playing' ? 'playVideo' : 'pauseVideo',
+                args: [],
+              }),
+              '*'
+            );
+          }
+          lastIframeStatusRef.current = pb.status;
+          lastIframeKnownAtRef.current = now;
+        }
+      }
 
       if (pb.status === 'playing') {
         setIsPlaying(true);
-        const vid = videoRef.current;
         if (vid && vid.paused) void vid.play().catch(() => {});
-        if (activeUrl.startsWith('/vl/')) {
-          iframeRef.current?.contentWindow?.postMessage({ type: 'POPCORN_CTRL', action: 'play' }, '*');
-          if (typeof targetPos === 'number') {
-            iframeRef.current?.contentWindow?.postMessage(
-              { type: 'POPCORN_CTRL', action: 'seek', value: targetPos },
-              '*'
-            );
-          }
-        } else if (isCineflixUrl) {
-          if (typeof targetPos === 'number') {
-            iframeRef.current?.contentWindow?.postMessage(
-              { source: 'cineflix-embed', version: 1, command: 'seek', value: targetPos },
-              'https://cineflix.click'
-            );
-          }
-          iframeRef.current?.contentWindow?.postMessage(
-            { source: 'cineflix-embed', version: 1, command: 'play' },
-            'https://cineflix.click'
-          );
-        } else if (activeUrl.includes('youtube.com') || activeUrl.includes('youtu.be')) {
-          if (typeof targetPos === 'number') {
-            iframeRef.current?.contentWindow?.postMessage(
-              JSON.stringify({ event: 'command', func: 'seekTo', args: [targetPos, true] }),
-              '*'
-            );
-          }
-          iframeRef.current?.contentWindow?.postMessage(
-            JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
-            '*'
-          );
-        }
       } else if (pb.status === 'paused') {
         setIsPlaying(false);
-        const vid = videoRef.current;
         if (vid && !vid.paused) vid.pause();
-        if (activeUrl.startsWith('/vl/')) {
-          iframeRef.current?.contentWindow?.postMessage({ type: 'POPCORN_CTRL', action: 'pause' }, '*');
-          if (typeof targetPos === 'number') {
-            iframeRef.current?.contentWindow?.postMessage(
-              { type: 'POPCORN_CTRL', action: 'seek', value: targetPos },
-              '*'
-            );
-          }
-        } else if (isCineflixUrl) {
-          if (typeof targetPos === 'number') {
-            iframeRef.current?.contentWindow?.postMessage(
-              { source: 'cineflix-embed', version: 1, command: 'seek', value: targetPos },
-              'https://cineflix.click'
-            );
-          }
-          iframeRef.current?.contentWindow?.postMessage(
-            { source: 'cineflix-embed', version: 1, command: 'pause' },
-            'https://cineflix.click'
-          );
-        } else if (activeUrl.includes('youtube.com') || activeUrl.includes('youtu.be')) {
-          if (typeof targetPos === 'number') {
-            iframeRef.current?.contentWindow?.postMessage(
-              JSON.stringify({ event: 'command', func: 'seekTo', args: [targetPos, true] }),
-              '*'
-            );
-          }
-          iframeRef.current?.contentWindow?.postMessage(
-            JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }),
-            '*'
-          );
-        }
-      } else if (typeof targetPos === 'number') {
-        if (activeUrl.startsWith('/vl/')) {
-          iframeRef.current?.contentWindow?.postMessage(
-            { type: 'POPCORN_CTRL', action: 'seek', value: targetPos },
-            '*'
-          );
-        } else if (isCineflixUrl) {
-          iframeRef.current?.contentWindow?.postMessage(
-            { source: 'cineflix-embed', version: 1, command: 'seek', value: targetPos },
-            'https://cineflix.click'
-          );
-        } else if (activeUrl.includes('youtube.com') || activeUrl.includes('youtu.be')) {
-          iframeRef.current?.contentWindow?.postMessage(
-            JSON.stringify({ event: 'command', func: 'seekTo', args: [targetPos, true] }),
-            '*'
-          );
-        }
       }
     },
-    [computeCompensatedPos]
+    [computeCompensatedPos, syncTimeDom]
   );
 
   // Real-time WebSocket room connection (when Node server provides /ws; cleanly falls back to Firestore on Vercel)
@@ -354,11 +394,11 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             setSpeakingMap(msg.speakingUsers);
           }
           if (!isControllerRef.current && msg.playback) {
-            applyRemotePlayback(msg.playback);
+            applyRemotePlayback(msg.playback, { forceSeek: true });
           }
         } else if (msg.type === 'playback:command' && msg.playback) {
           if (!isControllerRef.current || msg.userId !== profile.id) {
-            applyRemotePlayback(msg.playback);
+            applyRemotePlayback(msg.playback, { forceSeek: true });
           }
         } else if (msg.type === 'reaction:burst' && msg.burst) {
           setBursts((prev) => [...prev.slice(-24), msg.burst]);
@@ -404,21 +444,23 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     applyRemotePlayback(pb);
   }, [room?.playback_state?.updatedAt, room?.playback_state?.status, room?.playback_state?.position, applyRemotePlayback]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Host periodic playback heartbeat to keep late joiners & viewers continuously in sync
+  // Host periodic playback heartbeat (WS every 15s, Firestore only every 30s to avoid snapshot churn & rebuffering)
   useEffect(() => {
     const rid = room?.id;
     const code = room?.code;
     if (!rid || !code) return;
+    let lastFirestoreBeatAt = Date.now();
     const timer = window.setInterval(() => {
       if (!isControllerRef.current) return;
       const vid = videoRef.current;
       const pos = vid && Number.isFinite(vid.currentTime) ? vid.currentTime : playbackPosRef.current;
       const dur = vid && Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : playbackDurRef.current;
+      const now = Date.now();
       const pb = {
         status: isPlayingRef.current ? ('playing' as const) : ('paused' as const),
         position: pos,
         duration: dur,
-        updatedAt: Date.now(),
+        updatedAt: now,
       };
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(
@@ -429,10 +471,11 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           })
         );
       }
-      if (isPlayingRef.current) {
+      if (isPlayingRef.current && now - lastFirestoreBeatAt >= 30_000) {
+        lastFirestoreBeatAt = now;
         updatePlayback(rid, pb);
       }
-    }, 10_000);
+    }, 15_000);
     return () => window.clearInterval(timer);
   }, [room?.id, room?.code, updatePlayback]);
 
@@ -484,17 +527,26 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     return () => clearTimeout(timer);
   }, [bursts]);
 
-  // Ending countdown timer
+  // Ending countdown timer (with auto-marathon next episode for series rooms)
   useEffect(() => {
     if (endingLeft === null || !room) return;
     if (endingLeft <= 0) {
-      endRoom(room.id);
-      setEndingLeft(null);
+      if (
+        autoMarathon &&
+        isControllerRef.current &&
+        (room.content_type === 'tv' || room.season != null || room.episode != null)
+      ) {
+        setEndingLeft(null);
+        void handleNextEpisodeRef.current();
+      } else {
+        endRoom(room.id);
+        setEndingLeft(null);
+      }
       return;
     }
     const timer = setTimeout(() => setEndingLeft((v) => (v !== null ? v - 1 : null)), 1000);
     return () => clearTimeout(timer);
-  }, [endingLeft, room, endRoom]);
+  }, [endingLeft, room, endRoom, autoMarathon]);
 
   // Apply saved viewing preferences when resuming from Continue Watching
   useEffect(() => {
@@ -504,21 +556,25 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     if (prefs.audioMode) setAudioMode(prefs.audioMode);
     if (typeof prefs.videoMuted === 'boolean') setVideoMuted(prefs.videoMuted);
     if (typeof prefs.position === 'number' && prefs.position > 0) {
-      setCurrentTime(prefs.position);
+      syncTimeDom(prefs.position);
       if (videoRef.current) {
         videoRef.current.currentTime = prefs.position;
       }
     }
-  }, [room?.code, consumeResumePrefs]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [room?.code, consumeResumePrefs, syncTimeDom]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Track viewing progress & viewing parameters periodically
+  // Track viewing progress sparingly (15s + >=5s delta) so Firestore snapshots never stutter playback
   useEffect(() => {
     if (!room?.id) return;
+    let lastSavedPos = -1;
     const timer = setInterval(() => {
       const activeRoom = roomRef.current;
       const pos = playbackPosRef.current;
       const dur = playbackDurRef.current;
       if (!activeRoom || dur <= 0 || pos <= 2) return;
+      if (!isPlayingRef.current && Math.abs(pos - lastSavedPos) < 5) return;
+      if (Math.abs(pos - lastSavedPos) < 5) return;
+      lastSavedPos = pos;
       const mySeat = activeRoom.members.find((m) => m.user_id === profile?.id);
       updateWatchProgress({
         catalogId: activeRoom.tmdb_id ?? activeRoom.id,
@@ -541,7 +597,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         videoMuted,
         micEnabled: !!mySeat?.mic_enabled && !mySeat?.mic_muted_by_host,
       });
-    }, 3000);
+    }, 15_000);
     return () => clearInterval(timer);
   }, [room?.id, audioMode, videoMuted, profile?.id, updateWatchProgress]);
 
@@ -600,8 +656,15 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           code?: string;
           message?: string;
         };
-        if (typeof d.duration === 'number' && d.duration > 0) setDuration(d.duration);
-        if (typeof d.currentTime === 'number' && d.currentTime >= 0) setCurrentTime(d.currentTime);
+        const nextDur = typeof d.duration === 'number' && d.duration > 0 ? d.duration : undefined;
+        const nextPos = typeof d.currentTime === 'number' && d.currentTime >= 0 ? d.currentTime : undefined;
+        if (nextPos !== undefined || nextDur !== undefined) {
+          syncTimeDom(nextPos, nextDur);
+          if (nextPos !== undefined) {
+            lastIframeKnownPosRef.current = nextPos;
+            lastIframeKnownAtRef.current = Date.now();
+          }
+        }
 
         if (ev === 'ready') {
           const win = iframeRef.current?.contentWindow;
@@ -630,15 +693,20 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                 { source: 'cineflix-embed', version: 1, command: 'seek', value: activePb.position },
                 'https://cineflix.click'
               );
+              lastIframeKnownPosRef.current = activePb.position;
+              lastIframeKnownAtRef.current = Date.now();
             }
             if (activePb?.status === 'playing') {
               win.postMessage(
                 { source: 'cineflix-embed', version: 1, command: 'play' },
                 'https://cineflix.click'
               );
+              lastIframeStatusRef.current = 'playing';
             }
           }
         } else if (ev === 'play' || ev === 'playing') {
+          lastIframeStatusRef.current = 'playing';
+          lastIframeKnownAtRef.current = Date.now();
           setIsPlaying(true);
           if (isControllerRef.current && roomRef.current?.playback_state.status !== 'playing') {
             lastIframeSyncBroadcastAtRef.current = Date.now();
@@ -649,6 +717,8 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             });
           }
         } else if (ev === 'pause') {
+          lastIframeStatusRef.current = 'paused';
+          lastIframeKnownAtRef.current = Date.now();
           setIsPlaying(false);
           if (isControllerRef.current && roomRef.current?.playback_state.status !== 'paused') {
             lastIframeSyncBroadcastAtRef.current = Date.now();
@@ -667,6 +737,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             });
           }
         } else if (ev === 'ended') {
+          lastIframeStatusRef.current = 'paused';
           setIsPlaying(false);
           setEndingLeft(120);
         } else if (ev === 'error' && (d.code === 'not_found' || d.code === 'playback')) {
@@ -693,22 +764,24 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           typeof payload.currentTime === 'number' && payload.currentTime >= 0
             ? payload.currentTime
             : playbackPosRef.current;
-        if (typeof payload.duration === 'number' && payload.duration > 0) {
-          setDuration(payload.duration);
-        }
+        syncTimeDom(nextPos, nextDur);
         if (typeof payload.currentTime === 'number' && payload.currentTime >= 0) {
-          setCurrentTime(payload.currentTime);
+          lastIframeKnownPosRef.current = payload.currentTime;
+          lastIframeKnownAtRef.current = Date.now();
         }
         if (typeof payload.playing === 'boolean') {
+          lastIframeStatusRef.current = payload.playing ? 'playing' : 'paused';
           setIsPlaying(payload.playing);
           if (isControllerRef.current) {
             const roomPb = roomRef.current?.playback_state;
             const prevStatusPlaying = roomPb?.status === 'playing';
             const now = Date.now();
+            // Compare against time-compensated playhead so normal playback NEVER triggers false jump broadcasts
+            const expectedPos = roomPb ? computeCompensatedPos(roomPb) ?? roomPb.position : 0;
             const jumped =
               typeof payload.currentTime === 'number' &&
-              Math.abs(payload.currentTime - (roomPb?.position ?? 0)) > 4.5 &&
-              now - lastIframeSyncBroadcastAtRef.current > 1800;
+              Math.abs(payload.currentTime - expectedPos) > 6.5 &&
+              now - lastIframeSyncBroadcastAtRef.current > 3500;
             if (payload.playing !== prevStatusPlaying || jumped) {
               lastIframeSyncBroadcastAtRef.current = now;
               broadcastPlaybackRef.current({
@@ -725,9 +798,17 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           currentTime?: number;
           duration?: number;
         };
-        if (typeof dur === 'number' && dur > 0) setDuration(dur);
-        if (typeof ct === 'number' && ct >= 0) setCurrentTime(ct);
+        const nextDur = typeof dur === 'number' && dur > 0 ? dur : undefined;
+        const nextPos = typeof ct === 'number' && ct >= 0 ? ct : undefined;
+        if (nextPos !== undefined || nextDur !== undefined) {
+          syncTimeDom(nextPos, nextDur);
+          if (nextPos !== undefined) {
+            lastIframeKnownPosRef.current = nextPos;
+            lastIframeKnownAtRef.current = Date.now();
+          }
+        }
         if (evType === 'play') {
+          lastIframeStatusRef.current = 'playing';
           setIsPlaying(true);
           if (isControllerRef.current && roomRef.current?.playback_state.status !== 'playing') {
             lastIframeSyncBroadcastAtRef.current = Date.now();
@@ -739,6 +820,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           }
         }
         if (evType === 'pause' || evType === 'ended') {
+          lastIframeStatusRef.current = 'paused';
           setIsPlaying(false);
           if (isControllerRef.current && roomRef.current?.playback_state.status !== 'paused') {
             lastIframeSyncBroadcastAtRef.current = Date.now();
@@ -759,7 +841,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [syncTimeDom, computeCompensatedPos]);
 
   // Resolve real multi-provider sources for the current room
   const catalogMatch = useMemo(() => {
@@ -792,6 +874,93 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     };
   }, [room?.id, room?.season, room?.episode, catalogMatch?.id, resolveWatchSources]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const isSeriesRoom = Boolean(
+    room && (room.content_type === 'tv' || room.season != null || room.episode != null || catalogMatch?.contentType === 'tv')
+  );
+  const tvTmdbId = room?.tmdb_numeric_id ?? catalogMatch?.tmdbNumericId ?? null;
+  const currentSeasonNum = room?.season ?? 1;
+  const currentEpisodeNum = room?.episode ?? 1;
+
+  // Keep picker season aligned when opening the episode switcher
+  useEffect(() => {
+    if (episodePanelOpen) {
+      setPickerSeason(room?.season ?? 1);
+    }
+  }, [episodePanelOpen, room?.season]);
+
+  // Fetch TV seasons metadata when opening the episode panel
+  useEffect(() => {
+    if (!episodePanelOpen || !isSeriesRoom) return;
+    const fallbackSeasons = [1, 2, 3].map((n) => ({ seasonNumber: n, name: `Saison ${n}`, episodeCount: 12 }));
+    if (!tvTmdbId) {
+      setTvSeasons(fallbackSeasons);
+      return;
+    }
+    const cacheKey = `${tvTmdbId}-${selectedAudioLang === 'en' ? 'en' : 'fr'}`;
+    const cached = seasonsCacheRef.current[cacheKey];
+    if (cached && cached.length > 0) {
+      setTvSeasons(cached);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/tmdb/details/tv/${tvTmdbId}?lang=${selectedAudioLang === 'en' ? 'en' : 'fr'}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const list = Array.isArray(data?.seasons) && data.seasons.length > 0 ? data.seasons : fallbackSeasons;
+        seasonsCacheRef.current[cacheKey] = list;
+        setTvSeasons(list);
+      })
+      .catch(() => {
+        if (!cancelled) setTvSeasons(fallbackSeasons);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [episodePanelOpen, isSeriesRoom, tvTmdbId, selectedAudioLang]);
+
+  // Fetch episodes for the currently selected season inside the picker
+  useEffect(() => {
+    if (!episodePanelOpen || !isSeriesRoom) return;
+    const fallbackEps = Array.from({ length: 12 }, (_, idx) => ({
+      episodeNumber: idx + 1,
+      name: `Épisode ${idx + 1}`,
+      overview: '',
+      runtime: null,
+      stillUrl: null,
+    }));
+    if (!tvTmdbId) {
+      setSeasonEpisodes(fallbackEps);
+      return;
+    }
+    const langParam = selectedAudioLang === 'en' ? 'en' : 'fr';
+    const cacheKey = `${tvTmdbId}-s${pickerSeason}-${langParam}`;
+    const cached = episodesCacheRef.current[cacheKey];
+    if (cached && cached.length > 0) {
+      setSeasonEpisodes(cached);
+      return;
+    }
+    let cancelled = false;
+    setLoadingEpisodes(true);
+    fetch(`/api/tmdb/tv/${tvTmdbId}/season/${pickerSeason}?lang=${langParam}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const eps = Array.isArray(data?.episodes) && data.episodes.length > 0 ? data.episodes : fallbackEps;
+        episodesCacheRef.current[cacheKey] = eps;
+        setSeasonEpisodes(eps);
+      })
+      .catch(() => {
+        if (!cancelled) setSeasonEpisodes(fallbackEps);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingEpisodes(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [episodePanelOpen, isSeriesRoom, tvTmdbId, pickerSeason, selectedAudioLang]);
+
   const normalizedRoomProvider = room?.source_provider === 'popcorn_hd' ? 'direct' : room?.source_provider;
   const currentSourceObj =
     resolvedSources.find((s) => s.id === normalizedRoomProvider) ??
@@ -823,11 +992,14 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
+        maxBufferLength: 45,
+        maxMaxBufferLength: 120,
+        maxBufferSize: 90 * 1000 * 1000,
+        backBufferLength: 30,
+        capLevelToPlayerSize: false,
         fragLoadingMaxRetry: 4,
-        manifestLoadingMaxRetry: 2,
-        levelLoadingMaxRetry: 2,
+        manifestLoadingMaxRetry: 3,
+        levelLoadingMaxRetry: 3,
       });
       hlsRef.current = hls;
       hls.loadSource(effectiveVideoUrl);
@@ -851,7 +1023,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             : 0;
           if (initialPos > 0 && (!Number.isFinite(vid.duration) || initialPos < vid.duration)) {
             vid.currentTime = initialPos;
-            setCurrentTime(initialPos);
+            syncTimeDom(initialPos, Number.isFinite(vid.duration) ? vid.duration : undefined);
           }
           if (latestRoom?.playback_state.status === 'playing') {
             void vid.play().catch(() => {});
@@ -905,6 +1077,17 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     };
   }, [effectiveVideoUrl, room?.id, room?.source_type]);
 
+  const activeRoomId = room?.id ?? '';
+  const handleMoveSeat = useCallback(
+    (seatIdx: number) => {
+      if (activeRoomId) void moveSeat(activeRoomId, seatIdx);
+    },
+    [moveSeat, activeRoomId]
+  );
+  const handleSelectMember = useCallback((member: RoomMember) => {
+    setSelectedMember(member);
+  }, []);
+
   if (!room) {
     return (
       <div className="cinema-forced-dark min-h-screen bg-black text-white flex flex-col items-center justify-center p-6 gap-4">
@@ -937,8 +1120,8 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const broadcastPlayback = (patch: { status?: 'playing' | 'paused'; position?: number; duration?: number }) => {
     const pb = {
       status: patch.status ?? (isPlaying ? 'playing' : 'paused'),
-      position: patch.position ?? currentTime,
-      duration: patch.duration ?? duration,
+      position: patch.position ?? playbackPosRef.current,
+      duration: patch.duration ?? playbackDurRef.current,
       updatedAt: Date.now(),
     };
     updatePlayback(room.id, pb);
@@ -992,6 +1175,104 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     resolvedSources.find((s) => s.id === normalizedRoomProvider)?.shortLabel ||
     (normalizedRoomProvider === 'direct' ? 'PopcornPlay MP4' : normalizedRoomProvider?.toUpperCase() || 'EMBED');
 
+  const handleSwitchEpisode = useCallback(
+    async (targetSeason: number, targetEpisode: number) => {
+      if (!room || !isController || switchingEpisode) return;
+      const safeSeason = Math.max(1, Math.round(targetSeason));
+      const safeEpisode = Math.max(1, Math.round(targetEpisode));
+      setSwitchingEpisode(true);
+      try {
+        const sources = await resolveWatchSources({
+          tmdbNumericId: room.tmdb_numeric_id ?? catalogMatch?.tmdbNumericId ?? null,
+          contentType: 'tv',
+          season: safeSeason,
+          episode: safeEpisode,
+          title: room.title,
+          category: room.category,
+          youtubeKey: room.youtube_key ?? catalogMatch?.youtubeKey ?? null,
+          sampleStreamUrl:
+            catalogMatch?.sampleStreamUrl ?? (room.source_type === 'stream_url' ? room.source_url : undefined),
+        });
+        const chosen =
+          sources.find((s) => s.id === normalizedRoomProvider) ??
+          sources[0] ?? {
+            id: normalizedRoomProvider ?? 'direct',
+            sourceType: room.source_type,
+            url: room.source_url,
+            shortLabel: providerDisplayName,
+          };
+
+        playbackPosRef.current = 0;
+        lastIframeKnownPosRef.current = 0;
+        lastIframeKnownAtRef.current = 0;
+        initializedVideoUrlRef.current = null;
+        setEndingLeft(null);
+        setIsPlaying(true);
+        syncTimeDom(0);
+
+        await updateRoomSource(room.id, chosen.sourceType, chosen.url, chosen.id, {
+          season: safeSeason,
+          episode: safeEpisode,
+          resetPosition: true,
+        });
+
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'source:change',
+              roomCode: room.code,
+              source: {
+                sourceType: chosen.sourceType,
+                sourceProvider: chosen.id,
+                sourceUrl: chosen.url,
+              },
+            })
+          );
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'playback:command',
+              roomCode: room.code,
+              playback: {
+                status: 'playing',
+                position: 0,
+                duration: playbackDurRef.current || 600,
+              },
+            })
+          );
+        }
+
+        setEpisodePanelOpen(false);
+        showToast(`Épisode lancé : S${safeSeason}E${safeEpisode}`);
+      } finally {
+        setSwitchingEpisode(false);
+      }
+    },
+    [
+      room,
+      isController,
+      switchingEpisode,
+      resolveWatchSources,
+      catalogMatch,
+      normalizedRoomProvider,
+      providerDisplayName,
+      syncTimeDom,
+      updateRoomSource,
+    ]
+  );
+
+  const handleNextEpisode = useCallback(() => {
+    const seasonInfo = tvSeasons.find((s) => s.seasonNumber === currentSeasonNum);
+    if (seasonInfo && seasonInfo.episodeCount > 0 && currentEpisodeNum >= seasonInfo.episodeCount) {
+      const nextSeason = tvSeasons.find((s) => s.seasonNumber === currentSeasonNum + 1);
+      if (nextSeason) {
+        void handleSwitchEpisode(nextSeason.seasonNumber, 1);
+        return;
+      }
+    }
+    void handleSwitchEpisode(currentSeasonNum, currentEpisodeNum + 1);
+  }, [tvSeasons, currentSeasonNum, currentEpisodeNum, handleSwitchEpisode]);
+  handleNextEpisodeRef.current = handleNextEpisode;
+
   const sendYoutubeCommand = (func: 'playVideo' | 'pauseVideo' | 'seekTo' | 'mute' | 'unMute', args: unknown[] = []) => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
@@ -1024,29 +1305,32 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     if (isPopcornInternal) {
       const next = !isPlaying;
       sendPopcornCommand(next ? 'play' : 'pause');
+      lastIframeStatusRef.current = next ? 'playing' : 'paused';
       setIsPlaying(next);
-      broadcastPlayback({ status: next ? 'playing' : 'paused', position: currentTime });
+      broadcastPlayback({ status: next ? 'playing' : 'paused', position: playbackPosRef.current });
       return;
     }
     if (isCineflix) {
       const next = !isPlaying;
       sendCineflixCommand(next ? 'play' : 'pause');
+      lastIframeStatusRef.current = next ? 'playing' : 'paused';
       setIsPlaying(next);
-      broadcastPlayback({ status: next ? 'playing' : 'paused', position: currentTime });
+      broadcastPlayback({ status: next ? 'playing' : 'paused', position: playbackPosRef.current });
       return;
     }
     if (youtubeEmbedUrl) {
       const next = !isPlaying;
       sendYoutubeCommand(next ? 'playVideo' : 'pauseVideo');
+      lastIframeStatusRef.current = next ? 'playing' : 'paused';
       setIsPlaying(next);
-      broadcastPlayback({ status: next ? 'playing' : 'paused', position: currentTime });
+      broadcastPlayback({ status: next ? 'playing' : 'paused', position: playbackPosRef.current });
       return;
     }
     const vid = videoRef.current;
     if (!vid) {
       const next = !isPlaying;
       setIsPlaying(next);
-      broadcastPlayback({ status: next ? 'playing' : 'paused', position: currentTime });
+      broadcastPlayback({ status: next ? 'playing' : 'paused', position: playbackPosRef.current });
       return;
     }
     if (vid.paused) {
@@ -1067,17 +1351,23 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
       return;
     }
     const vid = videoRef.current;
-    const nextPos = Math.max(0, Math.min(duration, (vid?.currentTime ?? currentTime) + delta));
+    const nextPos = Math.max(0, Math.min(playbackDurRef.current, (vid?.currentTime ?? playbackPosRef.current) + delta));
     if (isPopcornInternal) {
       sendPopcornCommand('seek', nextPos);
+      lastIframeKnownPosRef.current = nextPos;
+      lastIframeKnownAtRef.current = Date.now();
     } else if (isCineflix) {
       sendCineflixCommand('seek', nextPos);
+      lastIframeKnownPosRef.current = nextPos;
+      lastIframeKnownAtRef.current = Date.now();
     } else if (youtubeEmbedUrl) {
       sendYoutubeCommand('seekTo', [nextPos, true]);
+      lastIframeKnownPosRef.current = nextPos;
+      lastIframeKnownAtRef.current = Date.now();
     } else if (vid) {
       vid.currentTime = nextPos;
     }
-    setCurrentTime(nextPos);
+    syncTimeDom(nextPos);
     broadcastPlayback({ position: nextPos });
   };
 
@@ -1089,14 +1379,20 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     const nextPos = Number(e.target.value);
     if (isPopcornInternal) {
       sendPopcornCommand('seek', nextPos);
+      lastIframeKnownPosRef.current = nextPos;
+      lastIframeKnownAtRef.current = Date.now();
     } else if (isCineflix) {
       sendCineflixCommand('seek', nextPos);
+      lastIframeKnownPosRef.current = nextPos;
+      lastIframeKnownAtRef.current = Date.now();
     } else if (youtubeEmbedUrl) {
       sendYoutubeCommand('seekTo', [nextPos, true]);
+      lastIframeKnownPosRef.current = nextPos;
+      lastIframeKnownAtRef.current = Date.now();
     } else if (videoRef.current) {
       videoRef.current.currentTime = nextPos;
     }
-    setCurrentTime(nextPos);
+    syncTimeDom(nextPos);
     broadcastPlayback({ position: nextPos });
   };
 
@@ -1210,14 +1506,16 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
 
   return (
     <div className="cinema-forced-dark min-h-[100dvh] md:h-[100dvh] md:overflow-hidden bg-[#040305] text-white relative flex flex-col justify-between">
-      {/* Deep Theater Ambience & Red Wall Radial Glow */}
-      <div
-        className="pointer-events-none fixed inset-0 z-0"
-        style={{
-          background:
-            'radial-gradient(ellipse 65% 42% at 50% 24%, rgba(255,244,214,0.13) 0%, rgba(108,21,30,0.16) 44%, rgba(4,3,5,0.98) 82%)',
-        }}
-      />
+      {/* Deep Theater Ambience & Red Wall Radial Glow (hidden during fullscreen to free GPU compositor) */}
+      {!isFullscreen && (
+        <div
+          className="pointer-events-none fixed inset-0 z-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 65% 42% at 50% 24%, rgba(255,244,214,0.13) 0%, rgba(108,21,30,0.16) 44%, rgba(4,3,5,0.98) 82%)',
+          }}
+        />
+      )}
 
       {/* Top Cinema Header (15px left/right on web/tablet) */}
       <header className="relative z-20 w-full px-2.5 sm:px-3 md:px-[15px] pt-2.5 pt-safe pb-1.5 flex items-center gap-1.5 sm:gap-2.5 shrink-0">
@@ -1230,11 +1528,23 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         </button>
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <h1 className="font-display font-bold text-sm sm:text-base truncate text-white">
               {room.title}
-              {room.season != null && room.episode != null ? ` · S${room.season}E${room.episode}` : ''}
+              {isSeriesRoom ? ` · S${currentSeasonNum}E${currentEpisodeNum}` : ''}
             </h1>
+            {isSeriesRoom && (
+              <button
+                type="button"
+                onClick={() => setEpisodePanelOpen(true)}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#6C151E]/80 hover:bg-[#6C151E] border border-[#F5DABF]/40 text-[11px] font-bold text-[#F5DABF] transition-colors cursor-pointer whitespace-nowrap"
+                title="Changer de saison ou d’épisode"
+              >
+                <ListVideo className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">S{currentSeasonNum}E{currentEpisodeNum} · Épisodes</span>
+                <span className="sm:hidden">Ép.</span>
+              </button>
+            )}
           </div>
           <p className="text-[11px] text-white/70 truncate">
             {room.category} · {room.visibility === 'private' ? t.common.private : t.common.public}
@@ -1313,8 +1623,8 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           )}
         </button>
 
-        {/* End room (host) */}
-        {isController && (
+        {/* End room (host or admin) */}
+        {(isController || isAdmin) && (
           <button
             onClick={() => endRoom(room.id)}
             className="w-9 h-9 rounded-full bg-[#E0745E]/35 hover:bg-[#E0745E]/60 border border-[#E0745E]/50 flex items-center justify-center cursor-pointer shrink-0"
@@ -1335,6 +1645,17 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           </button>
         )}
 
+        {/* Vote Queue & Quiz Ciné */}
+        <button
+          type="button"
+          onClick={() => setSocialModalTab('queue')}
+          className="glass px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-full inline-flex items-center gap-1.5 text-xs font-bold hover:bg-white/15 cursor-pointer shrink-0"
+          title="File d’attente & Vote du prochain titre / Quiz Ciné"
+        >
+          <ListPlus className="w-3.5 h-3.5 text-[#F5DABF]" />
+          <span className="hidden lg:inline">Vote & Quiz</span>
+        </button>
+
         {/* Help Guide */}
         <button
           onClick={() => setHelpOpen(true)}
@@ -1350,58 +1671,64 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         {/* UPPER THEATER STAGE: Ceiling Lights & Side Red LED Walls framing the Bright Screen */}
         <div className="relative flex flex-col items-center shrink-0">
           {/* Acoustic Ceiling Spotlight Canopy */}
-          <div className="hidden sm:flex flex-col items-center gap-1.5 mb-1.5 opacity-85 pointer-events-none select-none">
-            <div className="flex items-center gap-6 lg:gap-10">
-              {Array.from({ length: 11 }, (_, i) => (
-                <span
-                  key={`c1-${i}`}
-                  className="w-1.5 h-1.5 rounded-full bg-[#F5DABF] shadow-[0_0_10px_2px_rgba(245,218,191,0.85)]"
-                />
-              ))}
+          {!isFullscreen && (
+            <div className="hidden sm:flex flex-col items-center gap-1.5 mb-1.5 opacity-85 pointer-events-none select-none">
+              <div className="flex items-center gap-6 lg:gap-10">
+                {Array.from({ length: 11 }, (_, i) => (
+                  <span
+                    key={`c1-${i}`}
+                    className="w-1.5 h-1.5 rounded-full bg-[#F5DABF] shadow-[0_0_10px_2px_rgba(245,218,191,0.85)]"
+                  />
+                ))}
+              </div>
+              <div className="flex items-center gap-5 lg:gap-8 opacity-75">
+                {Array.from({ length: 9 }, (_, i) => (
+                  <span
+                    key={`c2-${i}`}
+                    className="w-1 h-1 rounded-full bg-[#F5DABF] shadow-[0_0_8px_1px_rgba(245,218,191,0.7)]"
+                  />
+                ))}
+              </div>
             </div>
-            <div className="flex items-center gap-5 lg:gap-8 opacity-75">
-              {Array.from({ length: 9 }, (_, i) => (
-                <span
-                  key={`c2-${i}`}
-                  className="w-1 h-1 rounded-full bg-[#F5DABF] shadow-[0_0_8px_1px_rgba(245,218,191,0.7)]"
-                />
-              ))}
-            </div>
-          </div>
+          )}
 
           {/* Side Walls + Center Illuminated White Cinema Screen */}
           <div className="w-full flex items-stretch justify-center gap-3 md:gap-5">
             {/* Left Theater Wall with Horizontal Red LED Strips */}
-            <div
-              aria-hidden="true"
-              className="hidden md:flex flex-1 max-w-[240px] flex-col justify-between py-4 pr-1 pointer-events-none opacity-90"
-              style={{ transform: 'perspective(520px) rotateY(32deg)', transformOrigin: 'right center' }}
-            >
-              {[0, 1, 2, 3, 4].map((line) => (
-                <div
-                  key={`l-${line}`}
-                  className="h-[2.5px] w-full rounded-full bg-gradient-to-r from-[#E62E2D] via-[#B91C1C] to-transparent shadow-[0_0_14px_rgba(230,46,45,0.85)]"
-                />
-              ))}
-            </div>
+            {!isFullscreen && (
+              <div
+                aria-hidden="true"
+                className="hidden md:flex flex-1 max-w-[240px] flex-col justify-between py-4 pr-1 pointer-events-none opacity-90"
+                style={{ transform: 'perspective(520px) rotateY(32deg)', transformOrigin: 'right center' }}
+              >
+                {[0, 1, 2, 3, 4].map((line) => (
+                  <div
+                    key={`l-${line}`}
+                    className="h-[2.5px] w-full rounded-full bg-gradient-to-r from-[#E62E2D] via-[#B91C1C] to-transparent shadow-[0_0_14px_rgba(230,46,45,0.85)]"
+                  />
+                ))}
+              </div>
+            )}
 
             {/* White-Framed Cinema Screen (Movie/Series projected & host-controlled) */}
             <div className={isFullscreen ? 'w-full h-full' : 'w-full max-w-[740px] lg:max-w-[800px] shrink-0'}>
               <div
                 ref={screenBoxRef}
-                className={`transition-all duration-300 flex flex-col ${
-                  isFullscreen
-                    ? 'fixed inset-0 z-[100] bg-black p-0 rounded-none w-screen h-screen'
-                    : `relative rounded-[10px] sm:rounded-[14px] p-[3px] sm:p-[4px] bg-gradient-to-b from-[#FFFDF7] via-[#FFF6E0] to-[#F5E6C8] ${
-                        isPlaying
-                          ? 'shadow-[0_0_95px_rgba(255,246,220,0.34),0_0_28px_rgba(255,248,232,0.48)]'
-                          : 'shadow-[0_0_65px_rgba(255,244,214,0.20),0_0_20px_rgba(255,248,232,0.32)]'
-                      }`
+                className={`flex flex-col ${
+                  nativeFullscreen
+                    ? 'w-full h-full bg-black p-0 rounded-none'
+                    : fallbackFullscreen
+                      ? 'fixed inset-0 z-[100] bg-black p-0 rounded-none w-screen h-screen'
+                      : `relative rounded-[10px] sm:rounded-[14px] p-[3px] sm:p-[4px] bg-gradient-to-b from-[#FFFDF7] via-[#FFF6E0] to-[#F5E6C8] ${
+                          isPlaying
+                            ? 'shadow-[0_0_95px_rgba(255,246,220,0.34),0_0_28px_rgba(255,248,232,0.48)]'
+                            : 'shadow-[0_0_65px_rgba(255,244,214,0.20),0_0_20px_rgba(255,248,232,0.32)]'
+                        }`
                 }`}
               >
                 <div
                   className={`relative overflow-hidden bg-[#120F0E] flex flex-col ${
-                    isFullscreen ? 'flex-1 min-h-0 h-full w-full rounded-none' : 'rounded-[8px] sm:rounded-[10px]'
+                    isFullscreen ? 'flex-1 min-h-0 h-full w-full rounded-none bg-black' : 'rounded-[8px] sm:rounded-[10px]'
                   }`}
                 >
                   {/* Ending Countdown Banner */}
@@ -1412,6 +1739,35 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                       </span>
                       {isController && (
                         <>
+                          {isSeriesRoom && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setAutoMarathon((v) => !v)}
+                                className={`px-2 py-1 rounded-full text-[11px] font-semibold cursor-pointer ${
+                                  autoMarathon
+                                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                                    : 'bg-white/10 text-white/70'
+                                }`}
+                                title="Enchaîner automatiquement l’épisode suivant"
+                              >
+                                Marathon {autoMarathon ? 'ON' : 'OFF'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={switchingEpisode}
+                                onClick={handleNextEpisode}
+                                className="px-2.5 py-1 rounded-full bg-[#6C151E] hover:brightness-110 text-xs font-bold text-[#F5DABF] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              >
+                                {switchingEpisode ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <SkipForward className="w-3 h-3" />
+                                )}
+                                <span>Épisode suivant</span>
+                              </button>
+                            </>
+                          )}
                           <button
                             onClick={() => endRoom(room.id)}
                             className="text-xs font-bold text-white hover:underline cursor-pointer"
@@ -1448,7 +1804,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                           if (!isControllerRef.current && roomRef.current?.playback_state) {
                             window.setTimeout(() => {
                               if (roomRef.current?.playback_state) {
-                                applyRemotePlayback(roomRef.current.playback_state);
+                                applyRemotePlayback(roomRef.current.playback_state, { forceSeek: true });
                               }
                             }, 800);
                           }
@@ -1466,10 +1822,11 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                         poster={room.poster_url ?? undefined}
                         muted={videoMuted}
                         playsInline
+                        preload="auto"
                         onLoadedMetadata={(e) => {
                           const vid = e.currentTarget;
                           if (Number.isFinite(vid.duration) && vid.duration > 0) {
-                            setDuration(vid.duration);
+                            syncTimeDom(undefined, vid.duration);
                           }
                           const pending = pendingQualitySeekRef.current;
                           if (pending) {
@@ -1484,7 +1841,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                             const startPos = computeCompensatedPos(room.playback_state) ?? 0;
                             if (startPos > 0 && startPos < vid.duration) {
                               vid.currentTime = startPos;
-                              setCurrentTime(startPos);
+                              syncTimeDom(startPos);
                             }
                             if (room.playback_state.status === 'playing' && !/\.m3u8(\?|$)/i.test(effectiveVideoUrl)) {
                               void vid.play().catch(() => {});
@@ -1500,7 +1857,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                         }}
                         onPlay={() => setIsPlaying(true)}
                         onPause={() => setIsPlaying(false)}
-                        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                        onTimeUpdate={(e) => syncTimeDom(e.currentTarget.currentTime, Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : undefined)}
                         onEnded={() => {
                           setIsPlaying(false);
                           setEndingLeft(120);
@@ -1556,10 +1913,11 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                   <div className="bg-[#090708]/95 border-t border-white/10 px-2.5 sm:px-4 py-2 flex flex-col gap-1.5 shrink-0">
                     {!isExternalEmbed && (
                       <input
+                        ref={scrubInputRef}
                         type="range"
                         min={0}
-                        max={Math.max(1, duration)}
-                        value={Math.min(currentTime, duration)}
+                        max={Math.max(1, playbackDurRef.current)}
+                        defaultValue={Math.min(playbackPosRef.current, Math.max(1, playbackDurRef.current))}
                         disabled={!isController}
                         onChange={handleScrub}
                         className={`w-full accent-[#6C151E] h-2 sm:h-1.5 ${
@@ -1607,8 +1965,11 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                             >
                               <RotateCw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                             </button>
-                            <span className="font-mono text-[11px] text-white/75 tabular-nums hidden sm:inline">
-                              {formatTime(currentTime)} / {formatTime(duration)}
+                            <span
+                              ref={timeDisplayRef}
+                              className="font-mono text-[11px] text-white/75 tabular-nums hidden sm:inline"
+                            >
+                              {formatTime(playbackPosRef.current)} / {formatTime(playbackDurRef.current)}
                             </span>
                           </>
                         ) : (
@@ -1689,6 +2050,22 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                           >
                             <Server className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                             <span className="hidden sm:inline">Sources</span>
+                          </button>
+                        )}
+                        {isSeriesRoom && isController && (
+                          <button
+                            type="button"
+                            disabled={switchingEpisode}
+                            onClick={handleNextEpisode}
+                            className="min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1 bg-[#6C151E]/85 hover:bg-[#6C151E] text-[#F5DABF] border border-[#F5DABF]/35 transition-colors cursor-pointer disabled:opacity-60"
+                            title="Passer à l’épisode suivant"
+                          >
+                            {switchingEpisode ? (
+                              <Loader2 className="w-3.5 h-3.5 sm:w-3 sm:h-3 animate-spin" />
+                            ) : (
+                              <SkipForward className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                            )}
+                            <span className="hidden sm:inline">Ép. suiv.</span>
                           </button>
                         )}
                         <span className="hidden md:inline-block text-[11px] font-semibold text-white bg-[#6C151E]/60 px-2.5 py-0.5 rounded-full">
@@ -1804,7 +2181,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                                   if (q === selectedQuality) return;
                                   if (!isPopcornInternal) {
                                     pendingQualitySeekRef.current = {
-                                      time: videoRef.current?.currentTime ?? currentTime,
+                                      time: videoRef.current?.currentTime ?? playbackPosRef.current,
                                       shouldPlay: isPlaying,
                                     };
                                   } else {
@@ -1895,64 +2272,71 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             </div>
 
             {/* Right Theater Wall with Horizontal Red LED Strips */}
-            <div
-              aria-hidden="true"
-              className="hidden md:flex flex-1 max-w-[240px] flex-col justify-between py-4 pl-1 pointer-events-none opacity-90"
-              style={{ transform: 'perspective(520px) rotateY(-32deg)', transformOrigin: 'left center' }}
-            >
-              {[0, 1, 2, 3, 4].map((line) => (
-                <div
-                  key={`r-${line}`}
-                  className="h-[2.5px] w-full rounded-full bg-gradient-to-l from-[#E62E2D] via-[#B91C1C] to-transparent shadow-[0_0_14px_rgba(230,46,45,0.85)]"
-                />
-              ))}
-            </div>
-          </div>
-
-          {/* Subtle Illuminated Stage Apron under the Screen */}
-          <div
-            aria-hidden="true"
-            className="w-[74%] max-w-[780px] h-3 mx-auto mt-1 rounded-t-[100%] bg-gradient-to-b from-[#FFF4D6]/14 via-[#6C151E]/18 to-transparent border-t border-white/10 pointer-events-none"
-          />
-        </div>
-
-        {/* MIDDLE AMPHITHEATER: Exact Number of Crimson Cinema Seats (`room.capacity`) */}
-        <section className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5 py-0.5 overflow-hidden">
-          <div className="flex items-center justify-center gap-3 flex-wrap">
-            <span className="text-[11px] font-semibold text-white/75 tabular-nums">
-              {seatsLeft > 0
-                ? (seatsLeft === 1 ? t.cinema.freeSeatsOne : t.cinema.freeSeatsOther).replace('{n}', String(seatsLeft))
-                : t.cinema.full}{' '}
-              · {room.capacity} {t.common.seats}
-            </span>
-            {actualIsHost && seated.length > 1 && (
-              <button
-                onClick={() => hostMuteAll(room.id, !othersMuted)}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                  othersMuted ? 'bg-[#E0745E]/35 text-white' : 'bg-white/10 hover:bg-white/20'
-                }`}
+            {!isFullscreen && (
+              <div
+                aria-hidden="true"
+                className="hidden md:flex flex-1 max-w-[240px] flex-col justify-between py-4 pl-1 pointer-events-none opacity-90"
+                style={{ transform: 'perspective(520px) rotateY(-32deg)', transformOrigin: 'left center' }}
               >
-                {othersMuted ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
-                <span>{othersMuted ? t.cinema.unmuteAll : t.cinema.muteAll}</span>
-              </button>
+                {[0, 1, 2, 3, 4].map((line) => (
+                  <div
+                    key={`r-${line}`}
+                    className="h-[2.5px] w-full rounded-full bg-gradient-to-l from-[#E62E2D] via-[#B91C1C] to-transparent shadow-[0_0_14px_rgba(230,46,45,0.85)]"
+                  />
+                ))}
+              </div>
             )}
           </div>
 
-          {/* Pro 3D WebGL Theater Amphitheater (`room.capacity` exact seats) */}
-          <CinemaSeats3D
-            capacity={room.capacity}
-            seated={seated}
-            hostId={room.host_id}
-            myUserId={profile?.id}
-            actualIsHost={actualIsHost}
-            speakingMap={combinedSpeakingMap}
-            audioMode={audioMode}
-            audioTargets={audioTargets}
-            youLabel={t.cinema.you}
-            onMoveSeat={(seatIdx) => moveSeat(room.id, seatIdx)}
-            onSelectMember={(member) => setSelectedMember(member)}
-          />
-        </section>
+          {/* Subtle Illuminated Stage Apron under the Screen */}
+          {!isFullscreen && (
+            <div
+              aria-hidden="true"
+              className="w-[74%] max-w-[780px] h-3 mx-auto mt-1 rounded-t-[100%] bg-gradient-to-b from-[#FFF4D6]/14 via-[#6C151E]/18 to-transparent border-t border-white/10 pointer-events-none"
+            />
+          )}
+        </div>
+
+        {/* MIDDLE AMPHITHEATER: Unmounted during fullscreen so 3D WebGL & Sketchfab downloads never steal bandwidth/GPU */}
+        {!isFullscreen && (
+          <section className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5 py-0.5 overflow-hidden">
+            <div className="flex items-center justify-center gap-3 flex-wrap">
+              <span className="text-[11px] font-semibold text-white/75 tabular-nums">
+                {seatsLeft > 0
+                  ? (seatsLeft === 1 ? t.cinema.freeSeatsOne : t.cinema.freeSeatsOther).replace('{n}', String(seatsLeft))
+                  : t.cinema.full}{' '}
+                · {room.capacity} {t.common.seats}
+              </span>
+              {actualIsHost && seated.length > 1 && (
+                <button
+                  onClick={() => hostMuteAll(room.id, !othersMuted)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                    othersMuted ? 'bg-[#E0745E]/35 text-white' : 'bg-white/10 hover:bg-white/20'
+                  }`}
+                >
+                  {othersMuted ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+                  <span>{othersMuted ? t.cinema.unmuteAll : t.cinema.muteAll}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Pro 3D WebGL Theater Amphitheater (`room.capacity` exact seats) */}
+            <CinemaSeats3D
+              capacity={room.capacity}
+              seated={seated}
+              hostId={room.host_id}
+              myUserId={profile?.id}
+              actualIsHost={actualIsHost}
+              speakingMap={combinedSpeakingMap}
+              audioMode={audioMode}
+              audioTargets={audioTargets}
+              youLabel={t.cinema.you}
+              paused={isFullscreen}
+              onMoveSeat={handleMoveSeat}
+              onSelectMember={handleSelectMember}
+            />
+          </section>
+        )}
 
         {autoplayBlocked && !deafened && (
           <div className="mx-auto mb-1 shrink-0">
@@ -1967,7 +2351,8 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           </div>
         )}
 
-        {/* BOTTOM WELL-ORGANIZED THEATER DOCK: 3D Reactions + Audio / Écoute-moi */}
+        {/* BOTTOM WELL-ORGANIZED THEATER DOCK (hidden during fullscreen to drop backdrop-filter GPU cost) */}
+        {!isFullscreen && (
         <footer className="shrink-0 w-full liquid-glass-dock rounded-[20px] sm:rounded-[22px] px-2.5 sm:px-4 py-2 flex flex-col lg:flex-row items-center justify-between gap-2 sm:gap-2.5">
           {/* Reactions Bar */}
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar max-w-full py-0.5">
@@ -2045,6 +2430,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             </button>
           </div>
         </footer>
+        )}
       </main>
 
       {/* "Écoute-moi" Picker Modal */}
@@ -2152,7 +2538,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         <CapacityModal
           current={room.capacity}
           min={Math.max(2, seated.length)}
-          max={planCapacity(profile?.plan ?? 'free')}
+          max={isAdmin ? 50 : planCapacity(profile?.plan ?? 'free')}
           onApply={(cap) => {
             setRoomCapacity(room.id, cap);
             setCapacityOpen(false);
@@ -2526,6 +2912,160 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             </button>
           </div>
         </div>
+      )}
+
+      {/* Episode & Season Switcher Modal */}
+      {episodePanelOpen && isSeriesRoom && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-sm"
+          onClick={() => setEpisodePanelOpen(false)}
+        >
+          <div
+            className="glass rounded-t-[26px] sm:rounded-[24px] w-full max-w-2xl p-5 sm:p-6 pb-safe space-y-4 bg-[#111111]/95 max-h-[88dvh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-display font-bold text-lg text-white flex items-center gap-2">
+                  <ListVideo className="w-5 h-5 text-[#F5DABF] shrink-0" />
+                  <span className="truncate">Épisodes · {room.title}</span>
+                </h3>
+                <p className="text-xs text-white/65">
+                  En cours : Saison {currentSeasonNum} · Épisode {currentEpisodeNum}
+                  {!isController ? ' · Seul l’hôte peut changer d’épisode.' : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEpisodePanelOpen(false)}
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center cursor-pointer shrink-0"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Season Tabs */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 shrink-0">
+              {(tvSeasons.length > 0
+                ? tvSeasons
+                : [1, 2, 3].map((n) => ({ seasonNumber: n, name: `Saison ${n}`, episodeCount: 12 }))
+              ).map((s) => {
+                const active = pickerSeason === s.seasonNumber;
+                return (
+                  <button
+                    key={s.seasonNumber}
+                    type="button"
+                    onClick={() => setPickerSeason(s.seasonNumber)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                      active
+                        ? 'bg-[#6C151E] text-[#F5DABF] border border-[#F5DABF]/50'
+                        : 'bg-white/10 text-white/75 hover:bg-white/20 hover:text-white'
+                    }`}
+                  >
+                    {s.name || `Saison ${s.seasonNumber}`}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Episodes List */}
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-2">
+              {loadingEpisodes ? (
+                <div className="py-12 flex items-center justify-center gap-2 text-xs text-white/70">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#F5DABF]" />
+                  <span>Chargement des épisodes…</span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {seasonEpisodes.map((ep) => {
+                    const isCurrent =
+                      pickerSeason === currentSeasonNum && ep.episodeNumber === currentEpisodeNum;
+                    return (
+                      <button
+                        key={`${pickerSeason}-${ep.episodeNumber}`}
+                        type="button"
+                        disabled={!isController || switchingEpisode}
+                        onClick={() => {
+                          if (!isCurrent) void handleSwitchEpisode(pickerSeason, ep.episodeNumber);
+                        }}
+                        className={`rounded-2xl p-2.5 text-left border transition-all flex gap-3 items-center ${
+                          isCurrent
+                            ? 'bg-[#6C151E]/60 border-[#F5DABF]/70'
+                            : 'bg-white/5 border-white/10 hover:bg-white/12 hover:border-white/25'
+                        } ${isController && !switchingEpisode ? 'cursor-pointer' : 'cursor-default opacity-80'}`}
+                      >
+                        <div className="w-24 aspect-video rounded-xl overflow-hidden bg-black/60 shrink-0 relative flex items-center justify-center">
+                          {ep.stillUrl ? (
+                            <img
+                              src={ep.stillUrl}
+                              alt={ep.name}
+                              loading="lazy"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <Play className="w-4 h-4 text-white/40" />
+                          )}
+                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-bold text-white tabular-nums">
+                            Ép. {ep.episodeNumber}
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-xs font-bold text-white truncate">{ep.name}</p>
+                            {isCurrent && (
+                              <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#F5DABF] text-[#1C1410] text-[9px] font-extrabold uppercase">
+                                En cours
+                              </span>
+                            )}
+                          </div>
+                          {ep.runtime && (
+                            <p className="text-[10px] text-[#F5DABF]/85 tabular-nums">{ep.runtime} min</p>
+                          )}
+                          {ep.overview && (
+                            <p className="text-[10px] text-white/60 line-clamp-2 leading-snug">{ep.overview}</p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {socialModalTab && (
+        <RoomQueueAndQuizModal
+          room={room}
+          initialTab={socialModalTab}
+          isController={isController}
+          onClose={() => setSocialModalTab(null)}
+          onLaunchTitle={async (item) => {
+            const sources = await resolveWatchSources({
+              tmdbNumericId: item.tmdbNumericId ?? null,
+              contentType: item.contentType,
+              season: item.season ?? 1,
+              episode: item.episode ?? 1,
+              title: item.title,
+            });
+            const chosen = sources[0];
+            if (chosen) {
+              await updateRoomSource(
+                room.id,
+                chosen.sourceType,
+                chosen.url,
+                chosen.id,
+                item.contentType === 'tv'
+                  ? { season: item.season ?? 1, episode: item.episode ?? 1, resetPosition: true }
+                  : undefined
+              );
+              showToast(`Lancement : ${item.title}`);
+            }
+            setSocialModalTab(null);
+          }}
+        />
       )}
     </div>
   );

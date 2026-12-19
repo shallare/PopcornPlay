@@ -779,7 +779,7 @@ export function resolveCharacterByAvatarUrl(avatarUrl: string | null | undefined
   const trimmed = avatarUrl.trim();
   const charId = trimmed.startsWith('char://') ? trimmed.slice(7) : null;
   const mappedUid = charId ? LEGACY_CHAR_ID_TO_UID[charId] : undefined;
-  return CHARACTER_PRESETS.find(
+  const preset = CHARACTER_PRESETS.find(
     (c) =>
       c.avatarUrl === trimmed ||
       c.thumbUrl === trimmed ||
@@ -791,6 +791,24 @@ export function resolveCharacterByAvatarUrl(avatarUrl: string | null | undefined
       trimmed.includes(c.uid) ||
       (c.legacyUid ? trimmed.includes(c.legacyUid) : false)
   );
+  if (preset) return preset;
+
+  const sfMatch = trimmed.match(/media\.sketchfab\.com\/models\/([a-f0-9]{32})\//i);
+  if (sfMatch?.[1]) {
+    const uid = sfMatch[1];
+    return {
+      id: `sf_${uid.slice(0, 10)}`,
+      uid,
+      name: 'Personnage 3D',
+      author: 'Sketchfab',
+      category: 'Animés & Shōnen',
+      animationCount: 1,
+      thumbUrl: trimmed,
+      avatarUrl: trimmed,
+      embedUrl: buildSketchfabEmbedUrl(uid),
+    };
+  }
+  return undefined;
 }
 
 export function resolveCharacterPreset(

@@ -40,9 +40,13 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
   const {
     t,
     profile,
+    effectivePlan,
+    isAdmin,
+    rooms,
     catalog,
     createRoom,
     openRoom,
+    endRoom,
     addMediaFile,
     defaultVisibility,
     preferredSource,
@@ -50,8 +54,14 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
     resolveWatchSources,
   } = usePopcorn();
 
-  const maxSeats = planCapacity(profile?.plan ?? 'free');
-  const canCustomCode = hasPlan(profile?.plan, 'loge');
+  const maxSeats = isAdmin ? 50 : planCapacity(effectivePlan);
+  const canCustomCode = isAdmin || hasPlan(effectivePlan, 'loge');
+  const myActiveRoom = useMemo(
+    () => rooms.find((r) => r.host_id === profile?.id && r.status !== 'ended') ?? null,
+    [rooms, profile?.id]
+  );
+  const freeBlockedByActiveRoom =
+    !isAdmin && effectivePlan === 'free' && Boolean(myActiveRoom);
 
   const initialPick = prefilledCatalog ?? catalog[0] ?? null;
   const [method, setMethod] = useState<SourceMethod>('catalog');
@@ -76,10 +86,15 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
   const [uploadedName, setUploadedName] = useState<string | null>(null);
   const [uploadedUrl, setUploadedUrl] = useState<string>('');
   const [visibility, setVisibility] = useState<RoomVisibility>(defaultVisibility);
-  const [capacity, setCapacity] = useState<number>(Math.min(10, maxSeats));
+  const [capacity, setCapacity] = useState<number>(Math.max(2, Math.min(10, maxSeats)));
   const [customCode, setCustomCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [closingActive, setClosingActive] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setCapacity((prev) => Math.max(2, Math.min(maxSeats, prev)));
+  }, [maxSeats]);
 
   useEffect(() => {
     if (prefilledCatalog) {
@@ -208,7 +223,7 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || freeBlockedByActiveRoom) return;
     setSubmitting(true);
     let sourceType: SourceType = 'stream_url';
     let sourceProvider: SourceProvider = 'direct';
@@ -728,9 +743,15 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
                 min={2}
                 max={maxSeats}
                 value={capacity}
+                disabled={maxSeats <= 2}
                 onChange={(e) => setCapacity(Number(e.target.value))}
-                className="w-full accent-[#6C151E] cursor-pointer"
+                className={`w-full accent-[#6C151E] ${maxSeats <= 2 ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
               />
+              {maxSeats === 2 && !isAdmin && (
+                <p className="text-[11px] text-[#F5DABF]/90">
+                  Mode gratuit : limité à 2 places et 1 salle ouverte à la fois.
+                </p>
+              )}
             </div>
 
             {canCustomCode && (
@@ -751,10 +772,48 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
             )}
           </div>
 
+          {freeBlockedByActiveRoom && myActiveRoom && (
+            <div className="rounded-[16px] border border-[#E0745E]/45 bg-[#6C151E]/35 p-3.5 space-y-2.5">
+              <div className="space-y-0.5">
+                <p className="text-xs font-bold text-[#F5DABF]">
+                  Salle active en cours
+                </p>
+                <p className="text-[11px] text-white/80 leading-snug">
+                  En mode gratuit, fermez « {myActiveRoom.title} » avant d’en ouvrir une nouvelle.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => openRoom(myActiveRoom.code)}
+                  className="flex-1 min-w-[120px] py-2 px-3 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Rejoindre ma salle
+                </button>
+                <button
+                  type="button"
+                  disabled={closingActive}
+                  onClick={async () => {
+                    setClosingActive(true);
+                    try {
+                      await endRoom(myActiveRoom.id);
+                    } finally {
+                      setClosingActive(false);
+                    }
+                  }}
+                  className="flex-1 min-w-[120px] py-2 px-3 rounded-full bg-[#E0745E]/35 hover:bg-[#E0745E]/55 border border-[#E0745E]/50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {closingActive && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>Fermer la salle</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <button
             type="submit"
-            disabled={submitting}
-            className="w-full py-3.5 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] disabled:opacity-60 font-bold text-sm inline-flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer"
+            disabled={submitting || freeBlockedByActiveRoom}
+            className="w-full py-3.5 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] disabled:opacity-50 disabled:cursor-not-allowed font-bold text-sm inline-flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer"
           >
             {submitting ? (
               <Loader2 className="w-4 h-4 animate-spin" />

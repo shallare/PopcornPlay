@@ -321,6 +321,174 @@ html {
   -webkit-mask-image: linear-gradient(to right, transparent 0%, black 12%, black 88%, transparent 100%);
 }
 
+/* Explosive PopcornPlay Loading Screen (GPU transform & opacity only) */
+@keyframes popcornBucketPop {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+  12% {
+    transform: translate3d(0, 6px, 0) scale(1.08, 0.91);
+  }
+  26% {
+    transform: translate3d(0, -14px, 0) scale(0.94, 1.07);
+  }
+  42% {
+    transform: translate3d(0, 2px, 0) scale(1.03, 0.97);
+  }
+  58% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+@keyframes popcornKernelBurst {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.22) rotate(0deg);
+  }
+  14% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.35) rotate(0deg);
+  }
+  26% {
+    opacity: 1;
+    transform: translate3d(calc(var(--px) * 0.42), calc(var(--py) * 0.58), 0) scale(1.14) rotate(calc(var(--pr) * 0.35));
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(var(--px), var(--py), 0) scale(1) rotate(calc(var(--pr) * 0.85));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--px) * 1.18), calc(var(--py) + 28px), 0) scale(0.65) rotate(var(--pr));
+  }
+}
+
+@keyframes popcornGlowBurst {
+  0%, 100% {
+    opacity: 0.38;
+    transform: scale(0.86);
+  }
+  28% {
+    opacity: 0.9;
+    transform: scale(1.18);
+  }
+  60% {
+    opacity: 0.48;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes popcornWordmarkReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes popcornBarSweep {
+  0% {
+    transform: translate3d(-110%, 0, 0);
+  }
+  100% {
+    transform: translate3d(260%, 0, 0);
+  }
+}
+
+.animate-popcorn-bucket {
+  transform-origin: center bottom;
+  will-change: transform;
+  animation: popcornBucketPop 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-popcorn-kernel {
+  will-change: transform, opacity;
+  animation: popcornKernelBurst 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite both;
+}
+
+.animate-popcorn-glow {
+  will-change: transform, opacity;
+  animation: popcornGlowBurst 2.2s ease-out infinite;
+}
+
+.animate-popcorn-wordmark {
+  will-change: transform, opacity;
+  animation: popcornWordmarkReveal 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-popcorn-sweep {
+  will-change: transform;
+  animation: popcornBarSweep 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes seatDropIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0) scale(0.9);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, 2px, 0) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes seatCharIdle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  30% {
+    transform: translate3d(0, -2.5px, 0) rotate(-1.6deg) scale(1.015);
+  }
+  65% {
+    transform: translate3d(0, -1.5px, 0) rotate(1.6deg) scale(1.01);
+  }
+}
+
+@keyframes seatCharSpeaking {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1.02);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0) scale(1.07);
+  }
+}
+
+.animate-seat-drop-in {
+  animation: seatDropIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-seat-char-idle {
+  will-change: transform;
+  transform-origin: center bottom;
+  animation: seatCharIdle 4.4s ease-in-out infinite;
+}
+
+.animate-seat-char-speaking {
+  will-change: transform;
+  transform-origin: center bottom;
+  animation: seatCharSpeaking 0.52s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-popcorn-bucket,
+  .animate-popcorn-kernel,
+  .animate-popcorn-glow,
+  .animate-popcorn-wordmark,
+  .animate-popcorn-sweep,
+  .animate-seat-drop-in,
+  .animate-seat-char-idle,
+  .animate-seat-char-speaking {
+    animation: none !important;
+  }
+}
+
 /* Custom PopcornPlay Mouse Cursor (Desktop fine pointers) */
 @media (hover: hover) and (pointer: fine) {
   html,

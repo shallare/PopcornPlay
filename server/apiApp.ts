@@ -1,5 +1,11 @@
 import express from 'express';
+import dns from 'node:dns/promises';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { Readable } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
+import nodemailer from 'nodemailer';
 
 if (typeof process.loadEnvFile === 'function') {
   try {
@@ -79,6 +85,143 @@ interface CacheEntry {
 
 const cache = new Map<string, CacheEntry>();
 const inflightCatalog = new Map<string, Promise<unknown[]>>();
+
+function isPrivateIpAddress(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, '').toLowerCase();
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map((n) => Number.parseInt(n, 10));
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function validatePublicHttpUrl(rawUrl: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      return null;
+    }
+    if (net.isIP(host)) {
+      return isPrivateIpAddress(host) ? null : parsed;
+    }
+    const records = await dns.lookup(host, { all: true }).catch(() => []);
+    if (records.length === 0) return null;
+    if (records.some((r) => isPrivateIpAddress(r.address))) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function unescapeHtmlAndJsonUrl(raw: string): string {
+  return raw
+    .replace(/\\u002F/gi, '/')
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\\//g, '/')
+    .replace(/&amp;/g, '&')
+    .trim();
+}
+
+function extractVideoAndImageFromHtml(html: string, baseUrl: string): {
+  videoUrl: string | null;
+  imageUrl: string | null;
+} {
+  const candidates: string[] = [];
+  const addCandidate = (raw?: string | null) => {
+    if (!raw) return;
+    const cleaned = unescapeHtmlAndJsonUrl(raw);
+    if (!cleaned || cleaned.startsWith('data:') || cleaned.startsWith('blob:')) return;
+    try {
+      const resolved = new URL(cleaned, baseUrl).toString();
+      if (!candidates.includes(resolved)) candidates.push(resolved);
+    } catch {
+      // ignore invalid URL
+    }
+  };
+
+  // 1. Direct MP4 matches inside JSON scripts (Pinterest v.pinimg.com / v1.pinimg.com / general players)
+  const mp4Matches = html.match(/https?:(?:\\\/|\/){2}[^"'<>\s\\]+\.mp4(?:\?[^"'<>\s\\]*)?/gi) ?? [];
+  for (const m of mp4Matches) addCandidate(m);
+
+  // Escaped MP4 URLs inside inline JSON (\/)
+  const escapedMp4Matches = html.match(/https?:\\\/\\\/[^"'<>\s]+\.mp4(?:\?[^"'<>\s]*)?/gi) ?? [];
+  for (const m of escapedMp4Matches) addCandidate(m);
+
+  // 2. OpenGraph / Meta video tags
+  const metaVideoRegex =
+    /<meta[^>]+(?:property|name)=["'](?:og:video:secure_url|og:video:url|og:video|twitter:player:stream)["'][^>]*content=["']([^"']+)["'][^>]*>/gi;
+  for (const match of html.matchAll(metaVideoRegex)) addCandidate(match[1]);
+
+  const metaVideoRevRegex =
+    /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:video:secure_url|og:video:url|og:video|twitter:player:stream)["'][^>]*>/gi;
+  for (const match of html.matchAll(metaVideoRevRegex)) addCandidate(match[1]);
+
+  // 3. HTML5 <video>/<source> tags
+  const tagSrcRegex = /<(?:video|source)[^>]+src=["']([^"']+)["'][^>]*>/gi;
+  for (const match of html.matchAll(tagSrcRegex)) addCandidate(match[1]);
+
+  // Rank MP4 candidates (prefer 720p/1080p MP4 over thumbnails/m3u8)
+  const scoreVideo = (u: string) => {
+    let s = 0;
+    if (/\.mp4(\?|$)/i.test(u)) s += 100;
+    if (/\.webm(\?|$)/i.test(u)) s += 80;
+    if (/v\d*\.pinimg\.com/i.test(u)) s += 40;
+    if (/1080p|720p/i.test(u)) s += 30;
+    if (/480p/i.test(u)) s += 15;
+    if (/\.m3u8(\?|$)/i.test(u)) s -= 40;
+    return s;
+  };
+  const validVideos = candidates
+    .filter((u) => /\.mp4(\?|$)|\.webm(\?|$)|\.mov(\?|$)|v\d*\.pinimg\.com/i.test(u))
+    .sort((a, b) => scoreVideo(b) - scoreVideo(a));
+
+  // 4. Fallback Image extraction (og:image / twitter:image / i.pinimg.com originals)
+  const imageCandidates: string[] = [];
+  const addImage = (raw?: string | null) => {
+    if (!raw) return;
+    const cleaned = unescapeHtmlAndJsonUrl(raw);
+    try {
+      const resolved = new URL(cleaned, baseUrl).toString();
+      if (!imageCandidates.includes(resolved)) imageCandidates.push(resolved);
+    } catch {
+      // ignore
+    }
+  };
+  const metaImgRegex =
+    /<meta[^>]+(?:property|name)=["'](?:og:image:secure_url|og:image|twitter:image)["'][^>]*content=["']([^"']+)["'][^>]*>/gi;
+  for (const match of html.matchAll(metaImgRegex)) addImage(match[1]);
+  const metaImgRevRegex =
+    /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image:secure_url|og:image|twitter:image)["'][^>]*>/gi;
+  for (const match of html.matchAll(metaImgRevRegex)) addImage(match[1]);
+  const pinImgMatches = html.match(/https?:\/\/i\.pinimg\.com\/(?:originals|736x|1200x)\/[^"'<>\s]+\.(?:jpg|jpeg|png|webp)/gi) ?? [];
+  for (const m of pinImgMatches) addImage(m);
+
+  return {
+    videoUrl: validVideos[0] ?? null,
+    imageUrl: imageCandidates[0] ?? null,
+  };
+}
 
 function getTmdbToken(): string {
   return process.env.TMDB_API_READ_TOKEN?.trim() || '';
@@ -1189,6 +1332,7 @@ export function createApiApp() {
         runtime?: number;
         episode_run_time?: number[];
         number_of_seasons?: number;
+        seasons?: { season_number?: number; name?: string; episode_count?: number }[];
         original_language?: string;
         origin_country?: string[];
         adult?: boolean;
@@ -1281,9 +1425,21 @@ export function createApiApp() {
         .slice(0, 10)
         .map((entry, idx) => mapTmdbItem(entry.raw, idx, shortLang, entry.raw.media_type === 'tv' ? 'tv' : 'movie'));
 
+      const seasons =
+        type === 'tv'
+          ? (details.seasons ?? [])
+              .filter((s) => typeof s.season_number === 'number' && s.season_number > 0 && (s.episode_count ?? 0) > 0)
+              .map((s) => ({
+                seasonNumber: s.season_number as number,
+                name: s.name || `Saison ${s.season_number}`,
+                episodeCount: s.episode_count ?? 0,
+              }))
+          : [];
+
       res.json({
         runtimeMinutes: details.runtime || details.episode_run_time?.[0] || undefined,
         seasonsCount: details.number_of_seasons || undefined,
+        seasons,
         director,
         writers,
         cast,
@@ -1297,6 +1453,48 @@ export function createApiApp() {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'TMDB details error';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/tmdb/tv/:id/season/:season', async (req, res) => {
+    const id = Number.parseInt(req.params.id, 10);
+    const season = Number.parseInt(req.params.season, 10);
+    if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(season) || season <= 0) {
+      res.status(400).json({ error: 'Invalid TV id or season' });
+      return;
+    }
+    const lang = req.query.lang === 'en' ? 'en-US' : 'fr-FR';
+    try {
+      const data = await tmdbFetch<{
+        season_number?: number;
+        name?: string;
+        episodes?: {
+          episode_number?: number;
+          name?: string;
+          overview?: string;
+          runtime?: number | null;
+          still_path?: string | null;
+        }[];
+      }>(`/tv/${id}/season/${season}?language=${lang}`);
+
+      const episodes = (data.episodes ?? [])
+        .filter((ep) => typeof ep.episode_number === 'number' && ep.episode_number > 0)
+        .map((ep) => ({
+          episodeNumber: ep.episode_number as number,
+          name: ep.name?.trim() || `Épisode ${ep.episode_number}`,
+          overview: ep.overview?.trim() || '',
+          runtime: typeof ep.runtime === 'number' && ep.runtime > 0 ? ep.runtime : null,
+          stillUrl: ep.still_path ? `https://image.tmdb.org/t/p/w300${ep.still_path}` : null,
+        }));
+
+      res.json({
+        seasonNumber: data.season_number ?? season,
+        name: data.name || `Saison ${season}`,
+        episodes,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'TMDB season error';
       res.status(502).json({ error: msg });
     }
   });
@@ -1665,6 +1863,374 @@ export function createApiApp() {
     res.json({ sources });
   });
 
+  app.get('/api/background/resolve', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).json({ error: 'URL manquante' });
+      return;
+    }
+
+    const cacheKey = `bg-resolve:${rawUrl}`;
+    const hit = cache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      res.json(hit.data);
+      return;
+    }
+
+    const safeInitial = await validatePublicHttpUrl(rawUrl);
+    if (!safeInitial) {
+      res.status(400).json({ error: 'URL invalide ou non autorisée' });
+      return;
+    }
+
+    if (/\.(mp4|webm|mov|m4v)(\?|$)/i.test(safeInitial.pathname)) {
+      const payload = {
+        ok: true,
+        mediaType: 'video' as const,
+        directUrl: safeInitial.toString(),
+        url: `/api/background/stream?url=${encodeURIComponent(safeInitial.toString())}`,
+      };
+      cache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: payload });
+      res.json(payload);
+      return;
+    }
+
+    if (/\.(jpe?g|png|webp|gif|avif)(\?|$)/i.test(safeInitial.pathname)) {
+      const payload = {
+        ok: true,
+        mediaType: 'image' as const,
+        directUrl: safeInitial.toString(),
+        url: safeInitial.toString(),
+      };
+      cache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: payload });
+      res.json(payload);
+      return;
+    }
+
+    try {
+      const pageRes = await fetch(safeInitial.toString(), {
+        redirect: 'follow',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,video/*,image/*;q=0.8,*/*;q=0.7',
+          'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+        },
+        signal: AbortSignal.timeout(9000),
+      });
+
+      const finalUrl = pageRes.url || safeInitial.toString();
+      const safeFinal = await validatePublicHttpUrl(finalUrl);
+      if (!safeFinal) {
+        res.status(400).json({ error: 'Redirection non autorisée' });
+        return;
+      }
+
+      const contentType = (pageRes.headers.get('content-type') || '').toLowerCase();
+      if (contentType.startsWith('video/')) {
+        const payload = {
+          ok: true,
+          mediaType: 'video' as const,
+          directUrl: finalUrl,
+          url: `/api/background/stream?url=${encodeURIComponent(finalUrl)}`,
+        };
+        cache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: payload });
+        res.json(payload);
+        return;
+      }
+      if (contentType.startsWith('image/')) {
+        const payload = {
+          ok: true,
+          mediaType: 'image' as const,
+          directUrl: finalUrl,
+          url: finalUrl,
+        };
+        cache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: payload });
+        res.json(payload);
+        return;
+      }
+
+      const html = (await pageRes.text()).slice(0, 1_500_000);
+      const { videoUrl, imageUrl } = extractVideoAndImageFromHtml(html, finalUrl);
+
+      if (videoUrl) {
+        const safeVideo = await validatePublicHttpUrl(videoUrl);
+        if (safeVideo) {
+          const payload = {
+            ok: true,
+            mediaType: 'video' as const,
+            directUrl: safeVideo.toString(),
+            url: `/api/background/stream?url=${encodeURIComponent(safeVideo.toString())}`,
+            posterUrl: imageUrl,
+          };
+          cache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: payload });
+          res.json(payload);
+          return;
+        }
+      }
+
+      if (imageUrl) {
+        const safeImg = await validatePublicHttpUrl(imageUrl);
+        if (safeImg) {
+          const payload = {
+            ok: true,
+            mediaType: 'image' as const,
+            directUrl: safeImg.toString(),
+            url: safeImg.toString(),
+          };
+          cache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, data: payload });
+          res.json(payload);
+          return;
+        }
+      }
+
+      res.status(404).json({ error: 'Aucune vidéo MP4 ou image trouvée sur ce lien' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erreur de résolution du fond';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/background/stream', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const safeUrl = rawUrl ? await validatePublicHttpUrl(rawUrl) : null;
+    if (!safeUrl) {
+      res.status(400).send('Invalid background stream URL');
+      return;
+    }
+
+    try {
+      const headers: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: '*/*',
+      };
+      if (/pinimg\.com|pinterest\./i.test(safeUrl.hostname)) {
+        headers.Referer = 'https://www.pinterest.com/';
+      }
+      if (typeof req.headers.range === 'string') {
+        headers.Range = req.headers.range;
+      }
+
+      const upstream = await fetch(safeUrl.toString(), {
+        redirect: 'follow',
+        headers,
+        signal: AbortSignal.timeout(15000),
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status).send('Upstream media error');
+        return;
+      }
+
+      const ct = (upstream.headers.get('content-type') || 'video/mp4').toLowerCase();
+      if (!ct.startsWith('video/') && !ct.startsWith('image/') && !ct.includes('octet-stream')) {
+        res.status(415).send('Unsupported background content type');
+        return;
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', ct.includes('octet-stream') ? 'video/mp4' : ct);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      const acceptRanges = upstream.headers.get('accept-ranges') || 'bytes';
+      res.setHeader('Accept-Ranges', acceptRanges);
+      const contentLength = upstream.headers.get('content-length');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.destroy();
+      });
+      res.on('close', () => {
+        nodeStream.destroy();
+      });
+      nodeStream.pipe(res);
+    } catch {
+      if (!res.headersSent) res.status(502).send('Background stream failed');
+    }
+  });
+
+  // Official Sketchfab GLB download proxy with bounded disk cache (requires server-side SKETCHFAB_API_TOKEN)
+  const sfCacheDir = '/tmp/popcorn_sf_cache';
+  const sfMaxCacheBytes = 65 * 1024 * 1024;
+  const sfInflightDownloads = new Map<string, Promise<string | null>>();
+
+  const ensureSfCacheDir = () => {
+    try {
+      fs.mkdirSync(sfCacheDir, { recursive: true });
+    } catch {
+      // ignore mkdir errors
+    }
+  };
+
+  app.get('/api/sketchfab/status', (_req, res) => {
+    const configured = Boolean(process.env.SKETCHFAB_API_TOKEN?.trim());
+    res.json({ configured });
+  });
+
+  app.get('/api/sketchfab/model/:uid', async (req, res) => {
+    const token = process.env.SKETCHFAB_API_TOKEN?.trim();
+    if (!token) {
+      res.status(503).json({ ok: false, needsToken: true, error: 'SKETCHFAB_API_TOKEN not configured' });
+      return;
+    }
+    const uid = String(req.params.uid || '').trim().toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(uid)) {
+      res.status(400).json({ ok: false, error: 'Invalid Sketchfab model UID' });
+      return;
+    }
+
+    ensureSfCacheDir();
+    const cachedFile = path.join(sfCacheDir, `${uid}.glb`);
+    const serveCachedFile = (filePath: string) => {
+      const stat = fs.statSync(filePath);
+      res.setHeader('Content-Type', 'model/gltf-binary');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Content-Length', String(stat.size));
+      const stream = fs.createReadStream(filePath);
+      stream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.destroy();
+      });
+      res.on('close', () => stream.destroy());
+      stream.pipe(res);
+    };
+
+    try {
+      if (fs.existsSync(cachedFile) && fs.statSync(cachedFile).size > 1024) {
+        serveCachedFile(cachedFile);
+        return;
+      }
+
+      const existing = sfInflightDownloads.get(uid);
+      if (existing) {
+        const donePath = await existing;
+        if (donePath && fs.existsSync(donePath)) {
+          serveCachedFile(donePath);
+          return;
+        }
+      }
+
+      const cacheKey = `sf_glb_url_${uid}`;
+      let glbUrl: string | null = null;
+      const cached = cache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now() && typeof cached.data === 'string') {
+        glbUrl = cached.data;
+      } else {
+        const metaRes = await fetch(`https://api.sketchfab.com/v3/models/${uid}/download`, {
+          headers: { Authorization: `Token ${token}`, Accept: 'application/json' },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!metaRes.ok) {
+          res.status(metaRes.status === 401 ? 503 : metaRes.status).json({
+            ok: false,
+            needsToken: metaRes.status === 401,
+            error: `Sketchfab download API returned ${metaRes.status}`,
+          });
+          return;
+        }
+        const meta = (await metaRes.json()) as { glb?: { url?: string }; gltf?: { url?: string } };
+        const rawGlbUrl = meta.glb?.url || null;
+        if (!rawGlbUrl) {
+          res.status(404).json({ ok: false, error: 'No GLB format available for this Sketchfab model' });
+          return;
+        }
+        const validated = await validatePublicHttpUrl(rawGlbUrl);
+        if (!validated) {
+          res.status(403).json({ ok: false, error: 'Blocked download host' });
+          return;
+        }
+        glbUrl = validated.toString();
+        cache.set(cacheKey, { expiresAt: Date.now() + 240_000, data: glbUrl });
+      }
+
+      const upstream = await fetch(glbUrl, { signal: AbortSignal.timeout(45000) });
+      if (!upstream.ok || !upstream.body) {
+        res.status(upstream.status || 502).send('Failed to stream Sketchfab GLB');
+        return;
+      }
+
+      const contentLen = Number.parseInt(upstream.headers.get('content-length') || '0', 10);
+      if (contentLen > 0 && contentLen <= sfMaxCacheBytes) {
+        // Tee stream: write atomically to cache while streaming directly to client
+        const tmpFile = `${cachedFile}.${process.pid}.${Date.now()}.tmp`;
+        let resolveDownload: (p: string | null) => void = () => {};
+        const downloadPromise = new Promise<string | null>((resolve) => {
+          resolveDownload = resolve;
+        });
+        sfInflightDownloads.set(uid, downloadPromise);
+
+        const fileOut = fs.createWriteStream(tmpFile);
+        let written = 0;
+        let failed = false;
+
+        res.setHeader('Content-Type', 'model/gltf-binary');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('Content-Length', String(contentLen));
+
+        const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+        nodeStream.on('data', (chunk: Buffer) => {
+          written += chunk.length;
+          if (!failed && written <= sfMaxCacheBytes) {
+            fileOut.write(chunk);
+          }
+        });
+        nodeStream.on('end', () => {
+          fileOut.end(() => {
+            if (!failed && written === contentLen) {
+              try {
+                fs.renameSync(tmpFile, cachedFile);
+                resolveDownload(cachedFile);
+              } catch {
+                try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+                resolveDownload(null);
+              }
+            } else {
+              try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+              resolveDownload(null);
+            }
+            sfInflightDownloads.delete(uid);
+          });
+        });
+        nodeStream.on('error', () => {
+          failed = true;
+          fileOut.destroy();
+          try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+          sfInflightDownloads.delete(uid);
+          resolveDownload(null);
+          if (!res.headersSent) res.status(502).end();
+          else res.destroy();
+        });
+        fileOut.on('error', () => {
+          failed = true;
+          try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+        });
+        nodeStream.pipe(res);
+        return;
+      }
+
+      res.setHeader('Content-Type', 'model/gltf-binary');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      if (contentLen > 0) res.setHeader('Content-Length', String(contentLen));
+      const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.destroy();
+      });
+      res.on('close', () => nodeStream.destroy());
+      nodeStream.pipe(res);
+    } catch {
+      if (!res.headersSent) res.status(502).json({ ok: false, error: 'Sketchfab GLB fetch failed' });
+    }
+  });
+
   app.all(['/api/mercury', '/vl/api/mercury', '/api/venus', '/vl/api/venus', '/sacdn', '/vl/sacdn'], (_req, res) => {
     res.status(200).type('application/javascript').send('/* blocked by PopcornPlay */');
   });
@@ -1692,6 +2258,215 @@ export function createApiApp() {
 
   app.get('/fu.wasm', async (req, res) => {
     await proxyVidlinkRequest(req.originalUrl, req, res);
+  });
+
+  // Admin payment request email alerts (Resend API or Gmail/SMTP via nodemailer)
+  const payNotifyBuckets = new Map<string, number[]>();
+  const escapeHtml = (v: unknown): string =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const getEmailProviderStatus = () => {
+    const adminEmail = (process.env.ADMIN_NOTIFY_EMAIL || 'shallare19@gmail.com').trim();
+    const hasBrevo = Boolean(process.env.BREVO_API_KEY?.trim());
+    const hasResend = Boolean(process.env.RESEND_API_KEY?.trim());
+    const hasSmtp = Boolean(process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim());
+    const providers: Array<'brevo' | 'resend' | 'smtp'> = [];
+    if (hasBrevo) providers.push('brevo');
+    if (hasResend) providers.push('resend');
+    if (hasSmtp) providers.push('smtp');
+    return {
+      configured: providers.length > 0,
+      provider: providers[0] ?? 'none',
+      providers,
+      hasBrevoSender: Boolean(process.env.BREVO_SENDER_EMAIL?.trim()),
+      smtpHost: process.env.SMTP_HOST?.trim() || (hasSmtp ? 'smtp.gmail.com' : ''),
+      smtpPort: hasSmtp ? Number.parseInt(process.env.SMTP_PORT || '465', 10) || 465 : 0,
+      hasSmtpFrom: Boolean(process.env.SMTP_FROM?.trim()),
+      adminEmail,
+    };
+  };
+
+  app.get('/api/payments/notify/status', (_req, res) => {
+    const st = getEmailProviderStatus();
+    res.json({
+      configured: st.configured,
+      provider: st.provider,
+      providers: st.providers,
+      hasBrevoSender: st.hasBrevoSender,
+      smtpHost: st.smtpHost,
+      smtpPort: st.smtpPort,
+      hasSmtpFrom: st.hasSmtpFrom,
+      adminEmail: st.adminEmail,
+    });
+  });
+
+  app.post('/api/payments/notify', async (req, res) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'local')
+      .split(',')[0]
+      .trim();
+    const now = Date.now();
+    const windowMs = 10 * 60 * 1000;
+    const recent = (payNotifyBuckets.get(ip) ?? []).filter((t) => now - t < windowMs);
+    if (recent.length >= 10) {
+      res.status(429).json({ ok: false, emailed: false, error: 'Trop de requêtes.' });
+      return;
+    }
+    recent.push(now);
+    payNotifyBuckets.set(ip, recent);
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const referenceCode = String(body.referenceCode ?? '').trim().slice(0, 24);
+    const itemLabel = String(body.itemLabel ?? '').trim().slice(0, 120);
+    const username = String(body.username ?? '').trim().slice(0, 64);
+    const displayName = String(body.displayName ?? '').trim().slice(0, 80);
+    const method = String(body.method ?? '').trim().slice(0, 32);
+    const payerPhone = String(body.payerPhone ?? '').trim().slice(0, 40);
+    const txReference = String(body.txReference ?? '').trim().slice(0, 120);
+    const amountFcfa = Math.max(0, Math.round(Number(body.amountFcfa ?? 0) || 0));
+
+    if (!referenceCode || !itemLabel) {
+      res.status(400).json({ ok: false, emailed: false, error: 'Paramètres invalides.' });
+      return;
+    }
+
+    const st = getEmailProviderStatus();
+    if (!st.configured) {
+      res.json({ ok: true, emailed: false, configured: false, adminEmail: st.adminEmail });
+      return;
+    }
+
+    const subject = `[PopcornPlay] Demande de paiement ${referenceCode} — ${amountFcfa.toLocaleString('fr-FR')} FCFA`;
+    const html = `
+      <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#160c10;color:#fff;border-radius:16px;">
+        <h2 style="margin:0 0 12px;color:#F5DABF;">Nouvelle demande de paiement PopcornPlay</h2>
+        <p style="margin:0 0 16px;color:#e5e5e5;">Un client vient de soumettre une demande de paiement à valider dans votre Console Admin.</p>
+        <table style="width:100%;border-collapse:collapse;font-size:14px;">
+          <tr><td style="padding:6px 0;color:#aaa;">Référence</td><td style="padding:6px 0;font-weight:700;color:#F5DABF;">${escapeHtml(referenceCode)}</td></tr>
+          <tr><td style="padding:6px 0;color:#aaa;">Offre</td><td style="padding:6px 0;font-weight:700;">${escapeHtml(itemLabel)}</td></tr>
+          <tr><td style="padding:6px 0;color:#aaa;">Montant</td><td style="padding:6px 0;font-weight:700;">${amountFcfa.toLocaleString('fr-FR')} FCFA</td></tr>
+          <tr><td style="padding:6px 0;color:#aaa;">Client</td><td style="padding:6px 0;">${escapeHtml(displayName)} (@${escapeHtml(username)})</td></tr>
+          <tr><td style="padding:6px 0;color:#aaa;">Moyen</td><td style="padding:6px 0;">${escapeHtml(method.toUpperCase())}</td></tr>
+          <tr><td style="padding:6px 0;color:#aaa;">Numéro émetteur</td><td style="padding:6px 0;">${escapeHtml(payerPhone || '—')}</td></tr>
+          <tr><td style="padding:6px 0;color:#aaa;">ID Transaction / Code</td><td style="padding:6px 0;font-weight:700;">${escapeHtml(txReference || '—')}</td></tr>
+        </table>
+        <p style="margin:20px 0 0;font-size:12px;color:#bbb;">Ouvrez votre Profil → Console Admin sur PopcornPlay pour vérifier et activer ce compte en 1 clic.</p>
+      </div>
+    `;
+    const text = [
+      'Nouvelle demande de paiement PopcornPlay',
+      `Référence : ${referenceCode}`,
+      `Offre : ${itemLabel}`,
+      `Montant : ${amountFcfa.toLocaleString('fr-FR')} FCFA`,
+      `Client : ${displayName} (@${username})`,
+      `Moyen : ${method.toUpperCase()}`,
+      `Numéro émetteur : ${payerPhone || '—'}`,
+      `ID Transaction / Code : ${txReference || '—'}`,
+    ].join('\n');
+
+    const errors: string[] = [];
+
+    for (const provider of st.providers) {
+      try {
+        if (provider === 'brevo') {
+          const senderEmail = (
+            process.env.BREVO_SENDER_EMAIL?.trim() ||
+            process.env.SMTP_USER?.trim() ||
+            st.adminEmail
+          );
+          const senderName = process.env.BREVO_SENDER_NAME?.trim() || 'PopcornPlay';
+          const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+            method: 'POST',
+            headers: {
+              'api-key': process.env.BREVO_API_KEY!.trim(),
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({
+              sender: { name: senderName, email: senderEmail },
+              to: [{ email: st.adminEmail }],
+              subject,
+              htmlContent: html,
+              textContent: text,
+            }),
+          });
+          if (resp.ok) {
+            res.json({ ok: true, emailed: true, configured: true, provider, adminEmail: st.adminEmail });
+            return;
+          }
+          const detail = await resp.json().catch(() => ({} as Record<string, unknown>));
+          const msg = typeof detail?.message === 'string' ? detail.message.slice(0, 160) : `HTTP ${resp.status}`;
+          errors.push(`Brevo (${resp.status}): ${msg}`);
+          continue;
+        }
+
+        if (provider === 'resend') {
+          const key = process.env.RESEND_API_KEY!.trim();
+          const fromAddr = process.env.SMTP_FROM?.trim() || 'PopcornPlay <onboarding@resend.dev>';
+          const resp = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${key}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: fromAddr,
+              to: [st.adminEmail],
+              subject,
+              html,
+              text,
+            }),
+          });
+          if (resp.ok) {
+            res.json({ ok: true, emailed: true, configured: true, provider, adminEmail: st.adminEmail });
+            return;
+          }
+          const detail = await resp.json().catch(() => ({} as Record<string, unknown>));
+          const msg = typeof detail?.message === 'string' ? detail.message.slice(0, 160) : `HTTP ${resp.status}`;
+          const hint = key.startsWith('xkeysib-')
+            ? ' (clé Brevo détectée dans RESEND_API_KEY — placez-la dans BREVO_API_KEY)'
+            : '';
+          errors.push(`Resend (${resp.status}): ${msg}${hint}`);
+          continue;
+        }
+
+        const smtpHost = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
+        const defaultPort = smtpHost.toLowerCase().includes('brevo.com') ? '587' : '465';
+        const port = Number.parseInt(process.env.SMTP_PORT || defaultPort, 10) || Number.parseInt(defaultPort, 10);
+        const transporter = nodemailer.createTransport({
+          host: smtpHost,
+          port,
+          secure: port === 465,
+          auth: {
+            user: process.env.SMTP_USER!.trim(),
+            pass: process.env.SMTP_PASS!.trim(),
+          },
+        });
+        await transporter.sendMail({
+          from: process.env.SMTP_FROM?.trim() || `PopcornPlay <${process.env.SMTP_USER!.trim()}>`,
+          to: st.adminEmail,
+          subject,
+          text,
+          html,
+        });
+        res.json({ ok: true, emailed: true, configured: true, provider, adminEmail: st.adminEmail });
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.slice(0, 160) : 'Erreur inconnue';
+        errors.push(`${provider.toUpperCase()}: ${msg}`);
+      }
+    }
+
+    res.status(502).json({
+      ok: false,
+      emailed: false,
+      configured: true,
+      error: errors.join(' | ') || 'Échec envoi e-mail.',
+    });
   });
 
   return app;

@@ -31,10 +31,11 @@ export const CATEGORIES = [
   'Western',
 ] as const;
 
-export const PLAN_ORDER: PlanTier[] = ['free', 'premium', 'loge', 'creator', 'studio'];
+export const PLAN_ORDER: PlanTier[] = ['free', 'premium', 'loge', 'creator', 'studio', 'vvip'];
 
 export function planCapacity(plan: PlanTier): number {
   switch (plan) {
+    case 'vvip':
     case 'studio':
       return 50;
     case 'creator':
@@ -44,7 +45,7 @@ export function planCapacity(plan: PlanTier): number {
     case 'premium':
       return 10;
     default:
-      return 5;
+      return 2;
   }
 }
 
@@ -54,6 +55,8 @@ export function hasPlan(plan: PlanTier | undefined, min: PlanTier): boolean {
 
 export function planStorageQuotaBytes(plan: PlanTier): number {
   switch (plan) {
+    case 'vvip':
+      return 500 * 1024 * 1024 * 1024;
     case 'studio':
     case 'creator':
       return 250 * 1024 * 1024 * 1024;
@@ -306,7 +309,7 @@ export const COPY = {
         name: 'Strapontin',
         price: 'Gratuit',
         tagline: 'Pour découvrir les séances entre amis',
-        perks: ['5 places par salle privée', 'Qualité 720p', 'Stockage temporaire 2 Go', 'Réactions de base'],
+        perks: ['2 places par salle', '1 salle ouverte à la fois', 'Qualité 720p', 'Réactions de base'],
       },
       premium: {
         name: 'Fauteuil',
@@ -331,6 +334,17 @@ export const COPY = {
         price: '15 000 FCFA / mois',
         tagline: 'Pour les ciné-clubs et communautés',
         perks: ['Jusqu’à 50 places', 'Qualité 4K HDR', 'Support prioritaire', 'Tous les avantages Créateur'],
+      },
+      vvip: {
+        name: 'VVIP à vie',
+        price: '60 000 FCFA · À vie',
+        tagline: 'Paiement unique, accès illimité permanent',
+        perks: [
+          'Accès permanent sans abonnement',
+          'Jusqu’à 50 places & qualité 4K HDR',
+          'Tous les packs 3D & réactions inclus',
+          'Badge doré VVIP & support direct',
+        ],
       },
     },
   },
@@ -574,7 +588,7 @@ export const COPY = {
         name: 'Strapontin',
         price: 'Free',
         tagline: 'Discover watch parties with friends',
-        perks: ['5 seats per private room', '720p playback', '2 GB temporary storage', 'Basic reactions'],
+        perks: ['2 seats per room', '1 active room at a time', '720p playback', 'Basic reactions'],
       },
       premium: {
         name: 'Fauteuil',
@@ -599,6 +613,17 @@ export const COPY = {
         price: '15,000 FCFA / mo',
         tagline: 'Built for film clubs & communities',
         perks: ['Up to 50 seats', '4K HDR ready', 'Priority support', 'All Créateur features'],
+      },
+      vvip: {
+        name: 'VVIP Lifetime',
+        price: '60,000 FCFA · Lifetime',
+        tagline: 'One-time payment, permanent unlimited access',
+        perks: [
+          'Permanent access with no recurring fees',
+          'Up to 50 seats & 4K HDR ready',
+          'All 3D packs & reactions included',
+          'Golden VVIP badge & direct support',
+        ],
       },
     },
   },

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Cloud, Eraser, Film, FolderOpen, Play, Plus, Trash2, Users } from 'lucide-react';
+import { Bell, Calendar, Cloud, Eraser, Film, FolderOpen, Play, Plus, Power, Trash2, Users } from 'lucide-react';
 import { planStorageQuotaBytes } from '../i18n';
 import { usePopcorn } from '../store/usePopcornStore';
 import { formatTime } from './Brand';
@@ -14,19 +14,49 @@ export function LibraryView() {
   const {
     t,
     profile,
+    effectivePlan,
+    isAdmin,
     rooms,
     mediaFiles,
     continueWatching,
     setActiveTab,
     openRoom,
     resumeWatching,
+    endRoom,
     deleteRoom,
     clearEndedRooms,
     clearContinueWatching,
     deleteMediaFile,
+    schedulePremiere,
+    startScheduledRoom,
   } = usePopcorn();
   const [filter, setFilter] = useState<'all' | 'live' | 'ended'>('all');
+  const [premOpen, setPremOpen] = useState(false);
+  const [premTitle, setPremTitle] = useState('');
+  const [premCategory, setPremCategory] = useState('Animés All-Time');
+  const [premHoursAhead, setPremHoursAhead] = useState(2);
+  const [remindedIds, setRemindedIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('popcornplay_reminders_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
 
+  const toggleReminder = (roomId: string) => {
+    setRemindedIds((prev) => {
+      const next = prev.includes(roomId) ? prev.filter((x) => x !== roomId) : [...prev, roomId];
+      try {
+        localStorage.setItem('popcornplay_reminders_v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const scheduledRooms = rooms.filter((r) => r.status === 'scheduled');
   const myRooms = rooms.filter((r) => r.status !== 'scheduled');
   const shownRooms = myRooms.filter((r) =>
     filter === 'all' ? true : filter === 'live' ? r.status === 'live' : r.status === 'ended'
@@ -36,7 +66,7 @@ export function LibraryView() {
   const hostedCount = rooms.filter((r) => r.host_id === profile?.id).length;
   const viewerCount = rooms.reduce((acc, r) => acc + Math.max(0, r.members.length - 1), 0);
   const usedBytes = mediaFiles.reduce((acc, f) => acc + f.sizeBytes, 0);
-  const quotaBytes = planStorageQuotaBytes(profile?.plan ?? 'free');
+  const quotaBytes = planStorageQuotaBytes(effectivePlan);
   const ratio = Math.min(100, Math.max(2, Math.round((usedBytes / quotaBytes) * 100)));
 
   return (
@@ -189,6 +219,125 @@ export function LibraryView() {
         </section>
       )}
 
+      {/* Upcoming Scheduled Public Premieres */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-white/75 flex items-center gap-1.5">
+            <Calendar className="w-4 h-4 text-[#F5DABF]" />
+            <span>Agenda des séances publiques ({scheduledRooms.length})</span>
+          </h2>
+          <button
+            type="button"
+            onClick={() => setPremOpen((v) => !v)}
+            className="px-3 py-1.5 rounded-full glass-clear text-xs font-semibold text-[#F5DABF] hover:bg-white/15 cursor-pointer"
+          >
+            {premOpen ? 'Annuler' : '+ Programmer une séance'}
+          </button>
+        </div>
+
+        {premOpen && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!premTitle.trim()) return;
+              await schedulePremiere({
+                title: premTitle,
+                category: premCategory,
+                scheduledAtIso: new Date(Date.now() + premHoursAhead * 3600_000).toISOString(),
+              });
+              setPremTitle('');
+              setPremOpen(false);
+            }}
+            className="liquid-glass-card rounded-[20px] p-4 flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center"
+          >
+            <input
+              required
+              value={premTitle}
+              onChange={(e) => setPremTitle(e.target.value)}
+              placeholder="Titre de la séance (ex : Soirée One Piece)"
+              className="flex-1 min-w-0 px-3.5 py-2 rounded-full bg-black/35 border border-white/20 text-xs text-white focus:outline-none focus:border-[#F5DABF]"
+            />
+            <select
+              value={premCategory}
+              onChange={(e) => setPremCategory(e.target.value)}
+              className="px-3 py-2 rounded-full bg-black/35 border border-white/20 text-xs text-white"
+            >
+              <option value="Animés All-Time">Animés All-Time</option>
+              <option value="Action">Action</option>
+              <option value="Comédie">Comédie</option>
+              <option value="Drame">Drame</option>
+              <option value="Science-Fiction">Science-Fiction</option>
+            </select>
+            <select
+              value={premHoursAhead}
+              onChange={(e) => setPremHoursAhead(Number(e.target.value))}
+              className="px-3 py-2 rounded-full bg-black/35 border border-white/20 text-xs text-white"
+            >
+              <option value={1}>Dans 1h</option>
+              <option value={2}>Dans 2h</option>
+              <option value={6}>Ce soir (+6h)</option>
+              <option value={24}>Demain (+24h)</option>
+            </select>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white text-xs font-bold cursor-pointer shrink-0"
+            >
+              Publier
+            </button>
+          </form>
+        )}
+
+        {scheduledRooms.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {scheduledRooms.map((sr) => {
+              const reminded = remindedIds.includes(sr.id);
+              const isHostOrAdmin = isAdmin || sr.host_id === profile?.id;
+              return (
+                <div key={sr.id} className="liquid-glass-card rounded-[18px] p-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">{sr.title}</p>
+                    <p className="text-[11px] text-[#F5DABF] truncate">
+                      {sr.scheduled_at
+                        ? new Date(sr.scheduled_at).toLocaleString('fr-FR', {
+                            day: '2-digit',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : 'Bientôt'}{' '}
+                      · @{sr.host_username}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => toggleReminder(sr.id)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
+                        reminded
+                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                          : 'bg-white/10 hover:bg-white/20 text-white'
+                      }`}
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      <span>{reminded ? 'Rappel actif' : 'M’avertir'}</span>
+                    </button>
+                    {isHostOrAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => void startScheduledRoom(sr.id)}
+                        className="px-3 py-1.5 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold cursor-pointer"
+                      >
+                        Lancer
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Sessions History */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -280,13 +429,25 @@ export function LibraryView() {
                         {t.library.rejoin}
                       </button>
                     )}
-                    <button
-                      onClick={() => deleteRoom(r.id)}
-                      className="w-8 h-8 rounded-full hover:bg-[#E0745E]/20 text-[#E0745E] flex items-center justify-center cursor-pointer shrink-0"
-                      aria-label={t.common.delete}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {live && (isAdmin || r.host_id === profile?.id) && (
+                      <button
+                        onClick={() => endRoom(r.id)}
+                        className="w-8 h-8 rounded-full hover:bg-[#E0745E]/20 text-[#F5DABF] hover:text-[#E0745E] flex items-center justify-center cursor-pointer shrink-0"
+                        title="Fermer la salle"
+                        aria-label="Fermer la salle"
+                      >
+                        <Power className="w-4 h-4" />
+                      </button>
+                    )}
+                    {(isAdmin || r.host_id === profile?.id) && (
+                      <button
+                        onClick={() => deleteRoom(r.id)}
+                        className="w-8 h-8 rounded-full hover:bg-[#E0745E]/20 text-[#E0745E] flex items-center justify-center cursor-pointer shrink-0"
+                        aria-label={t.common.delete}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               );

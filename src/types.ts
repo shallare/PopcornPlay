@@ -1,4 +1,4 @@
-export type PlanTier = 'free' | 'premium' | 'loge' | 'creator' | 'studio';
+export type PlanTier = 'free' | 'premium' | 'loge' | 'creator' | 'studio' | 'vvip';
 export type RoomVisibility = 'public' | 'private';
 export type RoomStatus = 'scheduled' | 'live' | 'ended';
 export type SourceType = 'upload' | 'stream_url' | 'embed_url';
@@ -120,9 +120,81 @@ export interface Profile {
   display_name: string;
   avatar_url: string | null;
   plan: PlanTier;
+  pass_expires_at?: number | null;
+  owned_packs?: string[];
   country: string;
   created_at: string;
   is_admin?: boolean;
+}
+
+export type PaymentMethodId =
+  | 'wave'
+  | 'orange_money'
+  | 'mtn_momo'
+  | 'moov_money'
+  | 'whatsapp'
+  | 'promo_code';
+
+export type PaymentItemType = 'subscription' | 'pass_24h' | 'pack' | 'promo_code';
+export type BillingCycle = 'monthly' | 'annual' | 'lifetime' | 'once';
+
+export interface PaymentConfig {
+  waveNumber: string;
+  waveLink: string;
+  orangeMoneyNumber: string;
+  mtnMomoNumber: string;
+  moovMoneyNumber: string;
+  whatsappNumber: string;
+  instructions: string;
+  updatedAt?: string;
+}
+
+export interface PaymentRequestItem {
+  id: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  plan: PlanTier;
+  itemType: PaymentItemType;
+  itemId: string;
+  itemLabel: string;
+  billingCycle: BillingCycle;
+  amountFcfa: number;
+  method: PaymentMethodId;
+  referenceCode: string;
+  payerPhone: string;
+  txReference: string;
+  status: 'pending' | 'approved' | 'rejected';
+  adminNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PromoCodeItem {
+  code: string;
+  plan: PlanTier;
+  itemType: 'subscription' | 'pass_24h';
+  durationDays: number;
+  maxUses: number;
+  usedCount: number;
+  active: boolean;
+  note: string;
+  createdAt: string;
+}
+
+export interface RoomQueueItem {
+  id: string;
+  roomId: string;
+  title: string;
+  contentType: 'movie' | 'tv';
+  season: number | null;
+  episode: number | null;
+  posterUrl: string | null;
+  tmdbNumericId: number | null;
+  addedByUid: string;
+  addedByName: string;
+  voterUids: string[];
+  createdAt: string;
 }
 
 export interface RoomMember {

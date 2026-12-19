@@ -87,7 +87,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'email', 'username', 'displayName', 'avatarUrl',
-          'plan', 'country', 'lang', 'defaultVisibility', 'defaultMicOn',
+          'plan', 'passExpiresAt', 'ownedPacks', 'country', 'lang', 'defaultVisibility', 'defaultMicOn',
           'preferredSource', 'watchlistIds', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
@@ -95,7 +95,9 @@ service cloud.firestore {
         && data.username is string && data.username.size() >= 2 && data.username.size() <= 64
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && isOptionalString(data, 'avatarUrl', 1000)
-        && data.plan in ['free', 'premium', 'loge', 'creator', 'studio']
+        && data.plan in ['free', 'premium', 'loge', 'creator', 'studio', 'vvip']
+        && (!('passExpiresAt' in data) || data.passExpiresAt == null || (data.passExpiresAt is number && data.passExpiresAt >= 0))
+        && (!('ownedPacks' in data) || (data.ownedPacks is list && data.ownedPacks.size() <= 50))
         && data.country is string && data.country.size() >= 2 && data.country.size() <= 16
         && data.lang in ['fr', 'en']
         && data.defaultVisibility in ['public', 'private']
@@ -121,7 +123,7 @@ service cloud.firestore {
         && data.usernameLower is string && data.usernameLower.size() >= 2 && data.usernameLower.size() <= 64
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && isOptionalString(data, 'avatarUrl', 1000)
-        && data.plan in ['free', 'premium', 'loge', 'creator', 'studio']
+        && data.plan in ['free', 'premium', 'loge', 'creator', 'studio', 'vvip']
         && data.online is bool
         && isOptionalString(data, 'currentRoomCode', 16)
         && isOptionalString(data, 'currentRoomTitle', 180)
@@ -309,13 +311,13 @@ service cloud.firestore {
         && isValidId(data.userId)
         && data.role in ['host', 'cohost', 'viewer']
         && data.status in ['seated', 'waiting', 'left', 'kicked']
-        && data.seatIndex is int && data.seatIndex >= 0 && data.seatIndex < 50
+        && data.seatIndex is int && data.seatIndex >= 0 && data.seatIndex < 100
         && data.micEnabled is bool
         && data.micMutedByHost is bool
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 64
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && isOptionalString(data, 'avatarUrl', 1000)
-        && data.plan in ['free', 'premium', 'loge', 'creator', 'studio']
+        && data.plan in ['free', 'premium', 'loge', 'creator', 'studio', 'vvip']
         && data.updatedAt is timestamp;
     }
 
@@ -361,6 +363,103 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPaymentConfig(data) {
+      return data.keys().hasAll([
+          'waveNumber', 'waveLink', 'orangeMoneyNumber', 'mtnMomoNumber',
+          'moovMoneyNumber', 'whatsappNumber', 'instructions', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'waveNumber', 'waveLink', 'orangeMoneyNumber', 'mtnMomoNumber',
+          'moovMoneyNumber', 'whatsappNumber', 'instructions', 'updatedAt'
+        ])
+        && data.waveNumber is string && data.waveNumber.size() <= 64
+        && data.waveLink is string && data.waveLink.size() <= 300
+        && data.orangeMoneyNumber is string && data.orangeMoneyNumber.size() <= 64
+        && data.mtnMomoNumber is string && data.mtnMomoNumber.size() <= 64
+        && data.moovMoneyNumber is string && data.moovMoneyNumber.size() <= 64
+        && data.whatsappNumber is string && data.whatsappNumber.size() <= 64
+        && data.instructions is string && data.instructions.size() <= 500
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'username', 'displayName', 'plan', 'itemType', 'itemId',
+          'itemLabel', 'billingCycle', 'amountFcfa', 'method', 'referenceCode',
+          'payerPhone', 'txReference', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'username', 'displayName', 'plan', 'itemType', 'itemId',
+          'itemLabel', 'billingCycle', 'amountFcfa', 'method', 'referenceCode',
+          'payerPhone', 'txReference', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 64
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.plan in ['free', 'premium', 'loge', 'creator', 'studio', 'vvip']
+        && data.itemType in ['subscription', 'pass_24h', 'pack', 'promo_code']
+        && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 64
+        && data.itemLabel is string && data.itemLabel.size() >= 1 && data.itemLabel.size() <= 120
+        && data.billingCycle in ['monthly', 'annual', 'lifetime', 'once']
+        && data.amountFcfa is int && data.amountFcfa >= 0 && data.amountFcfa <= 500000
+        && data.method in ['wave', 'orange_money', 'mtn_momo', 'moov_money', 'whatsapp', 'promo_code']
+        && data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 24
+        && data.payerPhone is string && data.payerPhone.size() <= 40
+        && data.txReference is string && data.txReference.size() <= 120
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.adminNote is string && data.adminNote.size() <= 240
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromoCode(data) {
+      return data.keys().hasAll([
+          'code', 'plan', 'itemType', 'durationDays', 'maxUses',
+          'usedCount', 'active', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'plan', 'itemType', 'durationDays', 'maxUses',
+          'usedCount', 'active', 'note', 'createdAt', 'updatedAt'
+        ])
+        && isValidCode(data.code)
+        && data.plan in ['premium', 'loge', 'creator', 'studio', 'vvip']
+        && data.itemType in ['subscription', 'pass_24h']
+        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365
+        && data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 10000
+        && data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 10000
+        && data.active is bool
+        && data.note is string && data.note.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQueueItem(data) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'title', 'contentType', 'season', 'episode',
+          'posterUrl', 'tmdbNumericId', 'addedByUid', 'addedByName',
+          'voterUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'title', 'contentType', 'season', 'episode',
+          'posterUrl', 'tmdbNumericId', 'addedByUid', 'addedByName',
+          'voterUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.contentType in ['movie', 'tv']
+        && isOptionalIntRange(data, 'season', 1, 200)
+        && isOptionalIntRange(data, 'episode', 1, 5000)
+        && isOptionalString(data, 'posterUrl', 1000)
+        && (data.tmdbNumericId == null || (data.tmdbNumericId is int && data.tmdbNumericId > 0))
+        && isValidId(data.addedByUid)
+        && data.addedByName is string && data.addedByName.size() >= 1 && data.addedByName.size() <= 80
+        && data.voterUids is list && data.voterUids.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -385,7 +484,6 @@ service cloud.firestore {
           isAdmin() || (
             isOwner(userId) && (
               incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'avatarUrl', 'country', 'updatedAt']) ||
-              incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'updatedAt']) ||
               incoming().diff(existing()).affectedKeys().hasOnly(['lang', 'defaultVisibility', 'defaultMicOn', 'preferredSource', 'updatedAt']) ||
               incoming().diff(existing()).affectedKeys().hasOnly(['watchlistIds', 'updatedAt'])
             )
@@ -578,6 +676,10 @@ service cloud.firestore {
           (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'sourceType', 'sourceProvider', 'sourceUrl', 'playbackStatus', 'playbackUpdatedAt', 'updatedAt'
           ])) ||
+          (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'season', 'episode', 'sourceType', 'sourceProvider', 'sourceUrl',
+            'playbackStatus', 'playbackPosition', 'playbackDuration', 'playbackUpdatedAt', 'updatedAt'
+          ])) ||
           (existing().hostId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'capacity', 'title', 'visibility', 'updatedAt'
           ]))
@@ -616,7 +718,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/rooms/$(roomId))
           && get(/databases/$(database)/documents/rooms/$(roomId)).data.status != 'ended'
-          && incoming().seatIndex < get(/databases/$(database)/documents/rooms/$(roomId)).data.capacity
+          && (isAdmin() || incoming().seatIndex < get(/databases/$(database)/documents/rooms/$(roomId)).data.capacity)
           && (
             // Platform Admin entering any room
             isAdmin() ||
@@ -657,7 +759,7 @@ service cloud.firestore {
           && incoming().roomId == existing().roomId
           && incoming().userId == existing().userId
           && incoming().updatedAt == request.time
-          && incoming().seatIndex < get(/databases/$(database)/documents/rooms/$(roomId)).data.capacity
+          && (isAdmin() || incoming().seatIndex < get(/databases/$(database)/documents/rooms/$(roomId)).data.capacity)
           && (
             isAdmin() ||
             // Participant updating own seat, mic, or character avatar (blocked if host muted them)
@@ -759,6 +861,44 @@ service cloud.firestore {
           && isValidId(signalId)
           && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid || isAdmin());
       }
+
+      // 5c. Collaborative Voting Queue for Next Movie/Episode
+      match /queue/{itemId} {
+        allow get, list: if isVerified()
+          && isValidId(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && (
+            isAdmin()
+            || get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility == 'public'
+            || get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
+            || isRoomMember(roomId)
+          );
+        allow create: if isVerified()
+          && isValidId(roomId)
+          && isValidId(itemId)
+          && isValidQueueItem(incoming())
+          && incoming().id == itemId
+          && incoming().roomId == roomId
+          && incoming().addedByUid == request.auth.uid
+          && (isRoomMember(roomId) || isRoomHost(roomId) || isAdmin())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(roomId)
+          && isValidId(itemId)
+          && isValidQueueItem(incoming())
+          && incoming().id == existing().id
+          && incoming().roomId == existing().roomId
+          && incoming().addedByUid == existing().addedByUid
+          && incoming().createdAt == existing().createdAt
+          && (isRoomMember(roomId) || isRoomHost(roomId) || isAdmin())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['voterUids', 'updatedAt']);
+        allow delete: if isVerified()
+          && isValidId(roomId)
+          && isValidId(itemId)
+          && (existing().addedByUid == request.auth.uid || isRoomHostOrCohost(roomId) || isAdmin());
+      }
     }
 
     // 6. Code-to-Room Lookup Index (Get-only, no listing)
@@ -794,6 +934,63 @@ service cloud.firestore {
         && isValidModerationReport(incoming())
         && incoming().id == reportId
         && incoming().createdAt == request.time;
+    }
+
+    // 8. Public Manual Payment Instructions (No-KYC Mobile Money numbers, Writable by Admin only)
+    match /paymentConfig/{docId} {
+      allow get: if isVerified() && docId == 'public';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && docId == 'public'
+        && isValidPaymentConfig(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 9. Manual P2P Payment Requests & Promo Code Claims (Verified by Admin)
+    match /paymentRequests/{reqId} {
+      allow get: if isVerified()
+        && isValidId(reqId)
+        && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerified()
+        && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(reqId)
+        && isValidPaymentRequest(incoming())
+        && incoming().id == reqId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().adminNote == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(reqId)
+        && isValidPaymentRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['approved', 'rejected']
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 10. Gift / Reseller Promo Codes (Managed by Admin, Get-only check for users)
+    match /promoCodes/{code} {
+      allow get: if isVerified() && isValidCode(code);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidCode(code)
+        && isValidPromoCode(incoming())
+        && incoming().code == code
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidCode(code)
+        && isValidPromoCode(incoming())
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
     }
   }
 }

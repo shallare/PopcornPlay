@@ -7,14 +7,13 @@ import {
   Film,
   Home,
   KeyRound,
-  Loader2,
   Plus,
   Settings,
   Users,
   X,
 } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
-import { Ambient, AnimatedLogo } from './components/Brand';
+import { Ambient, PopcornExplosionLoader } from './components/Brand';
 import { CharacterAvatar } from './components/CharacterAvatar';
 import { CharactersGalleryView } from './components/CharactersGalleryView';
 import { CinemaRoom } from './components/CinemaRoom';
@@ -90,14 +89,7 @@ function AppShell() {
   }, [profile, joinRoom]);
 
   if (!authReady || (authAuthenticated && !profile)) {
-    return (
-      <div className="min-h-[100dvh] w-full bg-[#08070B] text-white flex items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <AnimatedLogo size={148} />
-          <Loader2 className="w-5 h-5 text-[#F5DABF] animate-spin" />
-        </div>
-      </div>
-    );
+    return <PopcornExplosionLoader />;
   }
 
   if (!profile) {
