@@ -309,7 +309,7 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
   return (
     <form
       onSubmit={handleSubmit}
-      className="w-full space-y-5 pb-10"
+      className="w-full space-y-4 sm:space-y-5 pb-10 overflow-x-hidden"
     >
       {/* Top Bar: Logical Header + Mode Tabs */}
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
@@ -338,7 +338,7 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
                 key={opt.id}
                 type="button"
                 onClick={() => setMethod(opt.id)}
-                className={`min-h-[38px] sm:min-h-0 px-3 sm:px-3.5 py-2 sm:py-1.5 rounded-full text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                className={`min-h-[42px] sm:min-h-0 px-3 sm:px-3.5 py-2 sm:py-1.5 rounded-full text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   active
                     ? 'bg-[#6C151E] text-[#F5DABF] ring-1 ring-[#F5DABF]/50 gold-glow'
                     : 'glass-clear text-white/80 hover:bg-white/15 hover:text-white'
@@ -353,18 +353,18 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
       </div>
 
       {/* Main 2-Column Scrollable Grid (Zero overlap) */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_0.95fr] gap-5 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_0.95fr] gap-4 sm:gap-5 items-start">
         {/* LEFT COLUMN: 1. Recherche -> 2. Film sélectionné -> 3. Source de lecture */}
         <div className="space-y-4 min-w-0">
           {method === 'catalog' ? (
             <>
               {/* ÉTAPE 1 : Barre de recherche + Sélection rapide */}
-              <div className="liquid-glass-card rounded-[22px] p-4 space-y-3">
+              <div className="liquid-glass-card rounded-[20px] sm:rounded-[22px] p-3.5 sm:p-4 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#F5DABF] shrink-0">
                     1 · Rechercher
                   </span>
-                  <div className="glass-clear rounded-full px-3.5 py-2 flex items-center gap-2 flex-1 min-w-0">
+                  <div className="glass-clear rounded-full px-3.5 py-2 min-h-[42px] sm:min-h-0 flex items-center gap-2 flex-1 min-w-0">
                     <Search className="w-3.5 h-3.5 text-white/75 shrink-0" />
                     <input
                       type="text"
@@ -385,7 +385,7 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
                     {(
                       [
                         { id: 'all', label: t.common.all },
@@ -397,7 +397,7 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
                         key={tf.id}
                         type="button"
                         onClick={() => setCatalogTypeFilter(tf.id)}
-                        className={`px-3 py-1.5 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
+                        className={`min-h-[36px] sm:min-h-0 px-3.5 py-1.5 rounded-full text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                           catalogTypeFilter === tf.id
                             ? 'bg-white text-[#1C1410]'
                             : 'glass-clear text-white/80 hover:bg-white/15'

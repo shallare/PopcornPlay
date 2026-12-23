@@ -9,6 +9,7 @@ import {
   KeyRound,
   Plus,
   Settings,
+  User,
   Users,
   X,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import { ExploreView } from './components/ExploreView';
 import { FeedView } from './components/FeedView';
 import { JoinModal } from './components/JoinModal';
 import { LibraryView } from './components/LibraryView';
+import { MobileRadialMenu, type RadialNavItem } from './components/MobileRadialMenu';
 import { ProfileView } from './components/ProfileView';
 import { SettingsView } from './components/SettingsView';
 import {
@@ -105,7 +107,7 @@ function AppShell() {
     setActiveTab('create');
   };
 
-  // Fixed left vertical dock (desktop) & mobile bottom dock
+  // Fixed left vertical dock (desktop)
   const dockItems: {
     id: ActiveTab;
     label: string;
@@ -117,6 +119,16 @@ function AppShell() {
     { id: 'create', label: t.nav.create, mobileLabel: 'Ouvrir', icon: Plus },
     { id: 'library', label: t.nav.library, mobileLabel: t.nav.library, icon: Film },
     { id: 'settings', label: t.nav.settings, mobileLabel: 'Réglages', icon: Settings },
+  ];
+
+  // 6 evenly spaced items around 360° for the floating radial mobile menu
+  const radialItems: RadialNavItem[] = [
+    { id: 'feed', label: t.nav.feed, icon: Home },
+    { id: 'explore', label: t.nav.explore, icon: Compass },
+    { id: 'create', label: 'Ouvrir', icon: Plus, accent: true },
+    { id: 'library', label: t.nav.library, icon: Film },
+    { id: 'settings', label: 'Réglages', icon: Settings },
+    { id: 'profile', label: 'Profil', icon: User },
   ];
 
   const scheduledRooms = rooms.filter((r) => r.status === 'scheduled');
@@ -604,11 +616,11 @@ function AppShell() {
 
           {/* Main Content: Home uses fixed internal dual-pane layout; other tabs scroll internally inside glass shell */}
           {activeTab === 'feed' ? (
-            <main className="relative z-10 flex-1 min-h-0 overflow-y-auto md:overflow-hidden px-3.5 sm:px-5 pt-2.5 sm:py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:pb-4 no-scrollbar">
+            <main className="relative z-10 flex-1 min-h-0 overflow-y-auto md:overflow-hidden px-4 sm:px-5 pt-2.5 sm:py-4 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] md:pb-4 no-scrollbar">
               <FeedView onSelectCatalogForRoom={handleSelectCatalogForRoom} />
             </main>
           ) : (
-            <main className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar px-3.5 sm:px-6 pt-3.5 sm:pt-5 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:pb-6">
+            <main className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar px-4 sm:px-6 pt-3 sm:pt-5 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] md:pb-6">
               {activeTab === 'explore' && (
                 <ExploreView onSelectCatalogForRoom={handleSelectCatalogForRoom} />
               )}
@@ -624,42 +636,18 @@ function AppShell() {
         </div>
       </div>
 
-      {/* Mobile Bottom Liquid Glass Tab Dock */}
-      <nav
-        aria-label="Navigation principale"
-        style={{ bottom: 'max(0.625rem, env(safe-area-inset-bottom, 0px))' }}
-        className="md:hidden fixed inset-x-2.5 z-40 liquid-glass-dock rounded-[24px] p-1.5 grid grid-cols-5 gap-1"
-      >
-        {dockItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          const isPlus = item.id === 'create';
-          return (
-            <button
-              key={item.id}
-              onClick={() => {
-                if (item.id === 'feed') {
-                  setHomeFilter('home');
-                  setSelectedPlatform('ALL');
-                }
-                setActiveTab(item.id);
-              }}
-              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-[18px] transition-all cursor-pointer ${
-                isPlus
-                  ? `bg-[#6C151E] text-white font-bold gold-glow ${active ? 'ring-1 ring-[#F5DABF]' : ''}`
-                  : active
-                    ? 'bg-white text-[#1C1410] font-bold shadow-sm'
-                    : 'text-white/80 hover:text-white'
-              }`}
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span className="text-[10px] leading-none whitespace-nowrap truncate max-w-full">
-                {item.mobileLabel}
-              </span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile 360° Floating Radial Menu */}
+      <MobileRadialMenu
+        items={radialItems}
+        activeTab={activeTab}
+        onSelect={(id) => {
+          if (id === 'feed') {
+            setHomeFilter('home');
+            setSelectedPlatform('ALL');
+          }
+          setActiveTab(id);
+        }}
+      />
 
       <JoinModal open={joinOpen} onClose={() => setJoinOpen(false)} />
     </div>

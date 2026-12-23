@@ -70,15 +70,15 @@ export function LibraryView() {
   const ratio = Math.min(100, Math.max(2, Math.round((usedBytes / quotaBytes) * 100)));
 
   return (
-    <div className="space-y-7 pb-8">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+    <div className="w-full space-y-5 sm:space-y-7 pb-8 overflow-x-hidden">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">{t.library.title}</h1>
-          <p className="text-sm text-white/75 mt-1">{t.library.subtitle}</p>
+          <p className="text-xs sm:text-sm text-white/75 mt-1">{t.library.subtitle}</p>
         </div>
         <button
           onClick={() => setActiveTab('create')}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold shadow transition-colors cursor-pointer shrink-0"
+          className="min-h-[42px] sm:min-h-0 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold shadow transition-colors cursor-pointer shrink-0"
         >
           <Plus className="w-4 h-4" />
           <span>{t.nav.create}</span>
@@ -87,31 +87,31 @@ export function LibraryView() {
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-2 sm:gap-3.5">
-        <div className="liquid-glass-card rounded-[18px] sm:rounded-[20px] p-3 sm:p-4 flex flex-col sm:flex-row items-center sm:items-center text-center sm:text-left gap-2 sm:gap-3.5">
-          <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-[#6C151E]/80 text-[#F5DABF] flex items-center justify-center shrink-0">
+        <div className="liquid-glass-card rounded-[16px] sm:rounded-[20px] p-2.5 sm:p-4 flex flex-col sm:flex-row items-center text-center sm:text-left gap-1.5 sm:gap-3.5 min-w-0">
+          <div className="w-8 h-8 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-[#6C151E]/80 text-[#F5DABF] flex items-center justify-center shrink-0">
             <Film className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 w-full">
             <p className="font-display text-lg sm:text-2xl font-bold text-white tabular-nums">{hostedCount}</p>
-            <p className="text-[11px] sm:text-xs text-white/65 leading-tight">{t.library.statsHosted}</p>
+            <p className="text-[10px] sm:text-xs text-white/65 leading-tight truncate">{t.library.statsHosted}</p>
           </div>
         </div>
-        <div className="liquid-glass-card rounded-[18px] sm:rounded-[20px] p-3 sm:p-4 flex flex-col sm:flex-row items-center sm:items-center text-center sm:text-left gap-2 sm:gap-3.5">
-          <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-[#6C151E]/80 text-[#F5DABF] flex items-center justify-center shrink-0">
+        <div className="liquid-glass-card rounded-[16px] sm:rounded-[20px] p-2.5 sm:p-4 flex flex-col sm:flex-row items-center text-center sm:text-left gap-1.5 sm:gap-3.5 min-w-0">
+          <div className="w-8 h-8 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-[#6C151E]/80 text-[#F5DABF] flex items-center justify-center shrink-0">
             <Users className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 w-full">
             <p className="font-display text-lg sm:text-2xl font-bold text-white tabular-nums">{viewerCount}</p>
-            <p className="text-[11px] sm:text-xs text-white/65 leading-tight">{t.library.statsViewers}</p>
+            <p className="text-[10px] sm:text-xs text-white/65 leading-tight truncate">{t.library.statsViewers}</p>
           </div>
         </div>
-        <div className="liquid-glass-card rounded-[18px] sm:rounded-[20px] p-3 sm:p-4 flex flex-col sm:flex-row items-center sm:items-center text-center sm:text-left gap-2 sm:gap-3.5">
-          <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-[#6C151E]/80 text-[#F5DABF] flex items-center justify-center shrink-0">
+        <div className="liquid-glass-card rounded-[16px] sm:rounded-[20px] p-2.5 sm:p-4 flex flex-col sm:flex-row items-center text-center sm:text-left gap-1.5 sm:gap-3.5 min-w-0">
+          <div className="w-8 h-8 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-[#6C151E]/80 text-[#F5DABF] flex items-center justify-center shrink-0">
             <FolderOpen className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 w-full">
             <p className="font-display text-lg sm:text-2xl font-bold text-white tabular-nums">{mediaFiles.length}</p>
-            <p className="text-[11px] sm:text-xs text-white/65 leading-tight">{t.library.statsFiles}</p>
+            <p className="text-[10px] sm:text-xs text-white/65 leading-tight truncate">{t.library.statsFiles}</p>
           </div>
         </div>
       </div>

@@ -781,17 +781,19 @@ function SketchfabGlbStage({
     const ro = new ResizeObserver(resize);
     ro.observe(container);
 
-    const clock = new THREE.Clock();
+    const timer = new THREE.Timer();
+    timer.connect(document);
     const proj = new THREE.Vector3();
     let rafId = 0;
 
-    const tick = () => {
+    const tick = (timestamp?: number) => {
       if (disposed) return;
       rafId = requestAnimationFrame(tick);
       if (pausedRef.current) return;
 
-      const delta = Math.min(0.05, clock.getDelta());
-      const elapsed = clock.elapsedTime;
+      timer.update(timestamp);
+      const delta = Math.min(0.05, timer.getDelta());
+      const elapsed = timer.getElapsed();
       controls.update();
 
       const { seatedMap: sMap, speakingMap: spk } = propsRef.current;
@@ -836,6 +838,7 @@ function SketchfabGlbStage({
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
+      timer.dispose();
       ro.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onDown);
       renderer.domElement.removeEventListener('pointermove', onMove);

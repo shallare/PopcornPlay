@@ -1,6 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { HelpCircle, Loader2, Play, Search, ShieldCheck, Star, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  ArrowDown,
+  HelpCircle,
+  Loader2,
+  Moon,
+  Play,
+  Search,
+  ShieldCheck,
+  Star,
+  Sun,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { Icon3D, Logo } from './Brand';
+import { HeroBouncingTags } from './landing/HeroBouncingTags';
+import { LandingSections } from './landing/LandingSections';
 import { usePopcorn } from '../store/usePopcornStore';
 import type { CatalogItem } from '../types';
 
@@ -8,11 +23,11 @@ type ShowcaseFilter = 'all' | 'movie' | 'tv';
 type AuthModalMode = 'signin' | 'signup' | null;
 
 const FAN_LAYOUT = [
-  'md:-rotate-[7deg] md:translate-y-[40%] z-10',
-  'md:-rotate-[3.5deg] md:translate-y-[34%] z-20',
-  'md:rotate-0 md:translate-y-[30%] z-30',
-  'md:rotate-[3.5deg] md:translate-y-[34%] z-20',
-  'md:rotate-[7deg] md:translate-y-[40%] z-10',
+  'md:-rotate-[6.5deg] md:translate-y-[26px] z-10',
+  'md:-rotate-[3.2deg] md:translate-y-[10px] z-20',
+  'md:rotate-0 md:translate-y-0 z-30',
+  'md:rotate-[3.2deg] md:translate-y-[10px] z-20',
+  'md:rotate-[6.5deg] md:translate-y-[26px] z-10',
 ];
 
 const STREAMING_PLATFORMS: { name: string; render: () => React.ReactNode }[] = [
@@ -272,14 +287,65 @@ export function AuthScreen() {
   const [loadedTrailers, setLoadedTrailers] = useState<Record<string, boolean>>({});
   const [resolvedTrailers, setResolvedTrailers] = useState<Record<string, string | null>>({});
   const [selectedItem, setSelectedItem] = useState<CatalogItem | null>(null);
-  const [howItWorksOpen, setHowItWorksOpen] = useState(true);
+  const [howItWorksOpen, setHowItWorksOpen] = useState(false);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [authModal, setAuthModal] = useState<AuthModalMode>(null);
   const [pendingTitle, setPendingTitle] = useState<string | null>(null);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('pp_landing_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const [heroMounted, setHeroMounted] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
 
   const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
   const mobileCarouselRef = useRef<HTMLDivElement | null>(null);
   const mountMuteRef = useRef(true);
+  const heroStageRef = useRef<HTMLDivElement | null>(null);
+  const cinemaWordRef = useRef<HTMLSpanElement | null>(null);
+  const mobileWordRef = useRef<HTMLSpanElement | null>(null);
+  const leftCardRef = useRef<HTMLDivElement | null>(null);
+  const rightCardRef = useRef<HTMLDivElement | null>(null);
+
+  // Sync html.dark class strictly for the landing page; restore dark for authenticated glass shell
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem('pp_landing_theme', theme);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    document.body.style.overflow = '';
+    document.documentElement.style.overflow = '';
+    return () => {
+      document.documentElement.classList.add('dark');
+    };
+  }, []);
+
+  // Trigger hero card fan-out entrance animation after first paint
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      setHeroMounted(true);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  // Track scroll offset for smooth sticky header surface transition
+  useEffect(() => {
+    const onScroll = () => {
+      setScrolled(window.scrollY > 28);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   // Query live TMDB catalog when user switches Films/Séries or searches
   useEffect(() => {
@@ -449,22 +515,26 @@ export function AuthScreen() {
     setAuthModal(mode);
   };
 
-  return (
-    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#0D0E12] text-white flex flex-col justify-between select-none">
-      {/* Dark Matte Background with Subtle Grid Lines */}
-      <div className="absolute inset-0 landing-grid pointer-events-none" />
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          background:
-            'radial-gradient(ellipse 72% 48% at 50% 42%, rgba(108,21,30,0.16) 0%, transparent 72%), radial-gradient(ellipse 85% 40% at 50% 100%, rgba(108,21,30,0.20) 0%, transparent 70%)',
-        }}
-      />
+  const isLight = theme === 'light';
+  const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
-      {/* Top Navigation Header (no glassmorphism) */}
-      <header className="relative z-30 shrink-0 px-3 md:px-[15px] pt-2.5 sm:pt-3.5 pt-safe">
-        <div className="w-full h-12 sm:h-14 flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] md:items-center gap-2 md:gap-4">
-          {/* Left: Logo (mobile & web) + Nouveautés & Fonctionnement (web only) */}
+  return (
+    <div
+      id="top"
+      className="relative min-h-[100dvh] w-full overflow-x-clip bg-[#F8F8FA] dark:bg-[#0D0E12] text-[#111114] dark:text-white transition-colors duration-300 select-none"
+    >
+      {/* Top Sticky Navigation Header */}
+      <header
+        className={`fixed top-0 inset-x-0 z-40 px-3 md:px-[18px] py-2 pt-safe transition-all duration-300 ${
+          scrolled
+            ? isLight
+              ? 'bg-white/88 backdrop-blur-xl border-b border-black/8 shadow-[0_8px_30px_-18px_rgba(0,0,0,0.18)]'
+              : 'bg-[#0D0E12]/84 backdrop-blur-xl border-b border-white/10 shadow-[0_8px_30px_-18px_rgba(0,0,0,0.65)]'
+            : 'bg-transparent border-b border-transparent'
+        }`}
+      >
+        <div className="w-full max-w-[1400px] mx-auto h-11 sm:h-12 flex items-center justify-between md:grid md:grid-cols-[1fr_auto_1fr] md:items-center gap-2 md:gap-4">
+          {/* Left: Logo + concise nav links */}
           <div className="flex items-center gap-4 lg:gap-6 justify-self-start min-w-0">
             <button
               type="button"
@@ -472,81 +542,103 @@ export function AuthScreen() {
                 setFilter('all');
                 setQuery('');
                 setRemoteItems(null);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               aria-label="PopcornPlay"
               className="flex items-center shrink-0 cursor-pointer transition-transform duration-200 hover:scale-105 focus:outline-none"
             >
               <span className="md:hidden">
-                <Logo size={28} glow={false} showWordmark />
+                <Logo size={26} glow={false} showWordmark />
               </span>
               <span className="hidden md:inline-flex">
-                <Logo size={40} glow={false} showWordmark />
+                <Logo size={36} glow={false} showWordmark />
               </span>
             </button>
 
-            <nav className="hidden md:flex items-center gap-5 text-xs sm:text-sm font-medium drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]">
-              <button
-                type="button"
-                onClick={() => {
-                  setFilter('all');
-                  setQuery('');
-                  setRemoteItems(null);
-                }}
-                className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  filter === 'all' && !query
-                    ? 'text-white font-semibold border-[#F5DABF]'
-                    : 'text-white border-transparent hover:text-white/90'
-                }`}
+            <nav className="hidden md:flex items-center gap-4 lg:gap-5 text-xs sm:text-[13px] font-medium">
+              <a
+                href="#showcase"
+                className="py-1 text-[#2E2F38] dark:text-white/85 hover:text-[#6C151E] dark:hover:text-[#F5DABF] transition-colors whitespace-nowrap shrink-0"
               >
-                {t.auth.navAll}
-              </button>
+                {lang === 'en' ? 'Rooms' : 'Salles'}
+              </a>
+              <a
+                href="#pricing"
+                className="py-1 text-[#2E2F38] dark:text-white/85 hover:text-[#6C151E] dark:hover:text-[#F5DABF] transition-colors whitespace-nowrap shrink-0"
+              >
+                {lang === 'en' ? 'Plans' : 'Tarifs'}
+              </a>
               <button
                 type="button"
                 onClick={() => setHowItWorksOpen(true)}
-                className="py-1 border-b-2 border-transparent text-white hover:text-white/90 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="py-1 text-[#2E2F38] dark:text-white/85 hover:text-[#6C151E] dark:hover:text-[#F5DABF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {t.auth.howItWorksNav}
               </button>
             </nav>
           </div>
 
-          {/* Center: Redesigned Centered Search Bar (web only) */}
+          {/* Center: Search Bar (web only) */}
           <div className="hidden md:flex justify-self-center items-center">
-            <div className="group flex items-center gap-2.5 pl-3.5 pr-2.5 h-10 w-56 lg:w-72 xl:w-80 rounded-full bg-black/40 hover:bg-black/50 focus-within:bg-black/60 backdrop-blur-md ring-1 ring-white/25 focus-within:ring-2 focus-within:ring-white/75 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.35)] transition-all duration-200">
-              <Search className="w-4 h-4 text-white shrink-0 transition-transform duration-200 group-focus-within:scale-110" />
+            <div className="group flex items-center gap-2.5 pl-3.5 pr-2.5 h-9 w-48 lg:w-64 xl:w-72 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] focus-within:bg-white dark:focus-within:bg-black/60 border border-black/10 dark:border-white/20 focus-within:border-[#6C151E] dark:focus-within:border-[#F5DABF]/70 transition-all duration-200">
+              <Search className="w-3.5 h-3.5 text-[#4B4C56] dark:text-white/80 shrink-0 transition-transform duration-200 group-focus-within:scale-110" />
               <input
                 type="search"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  if (window.scrollY > 260) {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                }}
                 placeholder={t.auth.searchPlaceholder}
                 aria-label={t.auth.searchPlaceholder}
-                className="w-full bg-transparent text-xs sm:text-[13px] font-medium text-white placeholder:text-white/80 focus:outline-none"
+                className="w-full bg-transparent text-xs font-medium text-[#111114] dark:text-white placeholder:text-[#6E6F78] dark:placeholder:text-white/65 focus:outline-none"
               />
               {query && (
                 <button
                   type="button"
                   onClick={() => setQuery('')}
                   aria-label={t.auth.resetFilter}
-                  className="w-6 h-6 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                  className="w-5 h-5 rounded-full bg-black/10 dark:bg-white/15 hover:bg-black/20 dark:hover:bg-white/25 text-[#111114] dark:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3 h-3" />
                 </button>
               )}
             </div>
           </div>
 
-          {/* Right: Language (web) + Connexion / Inscription */}
-          <div className="flex items-center gap-2 sm:gap-2.5 justify-self-end shrink-0">
-            <div className="hidden lg:flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/30 backdrop-blur-sm text-xs font-semibold">
+          {/* Right: Theme Toggle + Language (web) + Connexion / Inscription */}
+          <div className="flex items-center gap-1.5 sm:gap-2 justify-self-end shrink-0">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={
+                isLight
+                  ? lang === 'en'
+                    ? 'Switch to dark mode'
+                    : 'Passer en mode sombre'
+                  : lang === 'en'
+                    ? 'Switch to light mode'
+                    : 'Passer en mode clair'
+              }
+              title={isLight ? 'Mode sombre' : 'Mode clair'}
+              className="w-9 h-9 rounded-full border border-black/12 dark:border-white/18 bg-white/70 dark:bg-white/8 hover:bg-black/6 dark:hover:bg-white/16 text-[#111114] dark:text-[#F5DABF] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              {isLight ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            </button>
+
+            <div className="hidden xl:flex items-center gap-1 px-2 py-1 rounded-full bg-black/[0.05] dark:bg-white/[0.08] border border-black/8 dark:border-white/12 text-[11px] font-semibold">
               {(['fr', 'en'] as const).map((code, idx) => (
                 <React.Fragment key={code}>
-                  {idx > 0 && <span className="text-white/45">/</span>}
+                  {idx > 0 && <span className="text-black/30 dark:text-white/35">/</span>}
                   <button
+                    type="button"
                     onClick={() => setLang(code)}
                     className={`uppercase px-1 py-0.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       lang === code
-                        ? 'text-white font-bold underline decoration-white decoration-2 underline-offset-4'
-                        : 'text-white/80 hover:text-white'
+                        ? 'text-[#111114] dark:text-white font-bold underline decoration-[#6C151E] dark:decoration-[#F5DABF] decoration-2 underline-offset-4'
+                        : 'text-[#6E6F78] dark:text-white/65 hover:text-[#111114] dark:hover:text-white'
                     }`}
                   >
                     {code}
@@ -556,39 +648,69 @@ export function AuthScreen() {
             </div>
 
             <button
+              type="button"
               onClick={() => handleOpenAuthModal('signin')}
-              className="px-3 sm:px-3.5 py-2 sm:py-1.5 rounded-full bg-black/35 backdrop-blur-sm text-xs sm:text-sm font-semibold text-white hover:bg-black/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden sm:inline-flex min-h-[36px] items-center px-3.5 py-1.5 rounded-full border border-black/12 dark:border-white/18 bg-white/70 dark:bg-white/8 text-xs font-semibold text-[#111114] dark:text-white hover:bg-black/6 dark:hover:bg-white/16 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {t.auth.navSignIn}
             </button>
 
             <button
+              type="button"
               onClick={() => handleOpenAuthModal('signup')}
-              className="px-3 sm:px-4 py-2 sm:py-1.5 rounded-full bg-[#6C151E] text-white text-xs sm:text-sm font-bold hover:brightness-110 transition-all whitespace-nowrap shrink-0 cursor-pointer gold-glow"
+              className="min-h-[36px] px-3.5 sm:px-4 py-1.5 rounded-full bg-[#6C151E] text-white text-xs font-bold hover:brightness-110 transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-[0_8px_22px_-8px_rgba(108,21,30,0.65)]"
             >
               {t.auth.navSignUp}
             </button>
           </div>
         </div>
+      </header>
+
+      {/* SECTION 1: Hero Viewport (Existing PopcornPlay Hero upgraded for Light/Dark + Scroll Animations) */}
+      <div
+        ref={heroStageRef}
+        className="relative z-30 min-h-[100dvh] w-full flex flex-col justify-between overflow-x-clip pt-16 sm:pt-20"
+      >
+        <HeroBouncingTags
+          stageRef={heroStageRef}
+          cinemaWordRef={cinemaWordRef}
+          mobileWordRef={mobileWordRef}
+          leftCardRef={leftCardRef}
+          rightCardRef={rightCardRef}
+        />
+        {/* Matte Background with Theme-Adaptive Subtle Grid Lines */}
+        <div
+          className={`absolute inset-0 pointer-events-none ${
+            isLight ? 'landing-grid-light' : 'landing-grid'
+          }`}
+        />
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background: isLight
+              ? 'radial-gradient(ellipse 72% 48% at 50% 38%, rgba(108,21,30,0.08) 0%, transparent 72%), radial-gradient(ellipse 85% 36% at 50% 100%, rgba(245,218,191,0.34) 0%, transparent 70%)'
+              : 'radial-gradient(ellipse 72% 48% at 50% 42%, rgba(108,21,30,0.18) 0%, transparent 72%), radial-gradient(ellipse 85% 40% at 50% 100%, rgba(108,21,30,0.22) 0%, transparent 70%)',
+          }}
+        />
 
         {/* Mobile Compact Utility Row: Search + How It Works + FR/EN */}
-        <div className="md:hidden mt-1.5 flex items-center gap-1.5">
-          <div className="flex-1 min-w-0 flex items-center gap-2 px-3 h-9 rounded-full bg-black/45 backdrop-blur-md ring-1 ring-white/20 focus-within:ring-white/60">
-            <Search className="w-3.5 h-3.5 text-white/80 shrink-0" />
+        <div className="md:hidden relative z-20 px-3.5 pt-1 pb-2 flex items-center gap-1.5">
+          <div className="flex-1 min-w-0 flex items-center gap-2 px-3 h-10 rounded-full bg-black/[0.05] dark:bg-black/45 border border-black/10 dark:border-white/20">
+            <Search className="w-3.5 h-3.5 text-[#5B5C66] dark:text-white/80 shrink-0" />
             <input
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t.auth.searchPlaceholder}
               aria-label={t.auth.searchPlaceholder}
-              className="w-full bg-transparent text-xs text-white placeholder:text-white/70 focus:outline-none"
+              className="w-full bg-transparent text-xs text-[#111114] dark:text-white placeholder:text-[#6E6F78] dark:placeholder:text-white/65 focus:outline-none"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label={t.auth.resetFilter}
-                className="w-6 h-6 rounded-full bg-white/15 text-white flex items-center justify-center shrink-0 cursor-pointer"
+                className="w-6 h-6 rounded-full bg-black/10 dark:bg-white/15 text-[#111114] dark:text-white flex items-center justify-center shrink-0 cursor-pointer"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -600,95 +722,145 @@ export function AuthScreen() {
             onClick={() => setHowItWorksOpen(true)}
             aria-label={t.auth.howItWorksNav}
             title={t.auth.howItWorksNav}
-            className="h-9 px-2.5 rounded-full bg-black/35 ring-1 ring-white/15 text-[11px] font-semibold text-white inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            className="w-10 h-10 rounded-full bg-black/[0.05] dark:bg-black/35 border border-black/10 dark:border-white/15 text-[#6C151E] dark:text-[#F5DABF] inline-flex items-center justify-center shrink-0 cursor-pointer"
           >
-            <HelpCircle className="w-3.5 h-3.5 text-[#F5DABF]" />
-            <span className="hidden xs:inline">{t.auth.howItWorksNav}</span>
+            <HelpCircle className="w-4 h-4" />
           </button>
 
           <button
             type="button"
             onClick={() => setLang(lang === 'fr' ? 'en' : 'fr')}
-            className="h-9 px-2.5 rounded-full bg-black/35 ring-1 ring-white/15 text-[11px] font-bold uppercase text-white shrink-0 cursor-pointer"
+            className="h-10 px-3 rounded-full bg-black/[0.05] dark:bg-black/35 border border-black/10 dark:border-white/15 text-[11px] font-bold uppercase text-[#111114] dark:text-white shrink-0 cursor-pointer"
             aria-label="Language"
           >
             {lang}
           </button>
         </div>
-      </header>
 
-      {/* Centered Hero Headline & Subtitle */}
-      <main className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-4 md:px-[15px] py-1">
-        <div className="w-full max-w-2xl mx-auto flex flex-col items-center text-center">
-          <h1
-            className="font-display font-extrabold tracking-tight text-balance"
-            style={{
-              color: '#FFFFFF',
-              fontSize: 'clamp(1.6rem, 3.6vw, 2.95rem)',
-              lineHeight: 1.08,
-            }}
-          >
-            {t.auth.heroTitle}
-          </h1>
-
-          <p
-            className="mt-2 sm:mt-3 max-w-md sm:max-w-xl mx-auto text-[13px] sm:text-base lg:text-[17px] font-medium leading-snug sm:leading-relaxed text-white/95"
-          >
-            {t.auth.heroSubtitle}
-          </p>
-        </div>
-      </main>
-
-      {/* Continuous Streaming Platforms Logo Marquee + Bottom TMDB Showcase */}
-      <section
-        aria-label={t.auth.navAll}
-        className="relative z-30 shrink-0 w-full flex flex-col items-center justify-end pt-0.5 pb-0 overflow-visible"
-      >
-        {/* Continuous Streaming Logos Marquee */}
-        <div className="relative z-10 w-full px-2 md:px-[15px] mb-1 md:-mb-[88px] lg:-mb-[108px] overflow-hidden marquee-mask pointer-events-none">
-          <div className="flex w-max animate-marquee">
-            {[0, 1].map((dupIdx) => (
-              <div
-                key={dupIdx}
-                aria-hidden={dupIdx === 1}
-                className="flex items-center gap-9 sm:gap-14 pr-9 sm:pr-14 shrink-0"
-              >
-                {STREAMING_PLATFORMS.map((platform) => (
-                  <div
-                    key={`${dupIdx}-${platform.name}`}
-                    className="flex items-center opacity-70"
-                    title={platform.name}
-                  >
-                    {platform.render()}
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {orderedItems.length === 0 ? (
-          <div className="mb-10 flex flex-col items-center gap-3 text-center px-4">
-            <p className="text-sm text-white/65">{t.auth.noSearchMatch}</p>
-            <button
-              onClick={() => {
-                setFilter('all');
-                setQuery('');
-                setRemoteItems(null);
+        {/* Centered Hero Headline, Floating Mention Bubbles & Primary CTAs */}
+        <main className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-4 md:px-[18px] py-4 sm:py-6">
+          <div className="relative w-full max-w-3xl mx-auto flex flex-col items-center text-center">
+            <h1
+              className="font-display font-extrabold tracking-tight text-balance text-[#111114] dark:text-white"
+              style={{
+                fontSize: 'clamp(1.95rem, 4.4vw, 3.6rem)',
+                lineHeight: 1.04,
+                opacity: heroMounted ? 1 : 0,
+                transform: heroMounted ? 'translate3d(0,0,0)' : 'translate3d(0,22px,0)',
+                transition: 'opacity 700ms ease, transform 800ms cubic-bezier(0.16,1,0.3,1)',
               }}
-              className="px-4 py-2 rounded-full glass-clear text-xs font-semibold text-white hover:bg-white/15 transition-colors cursor-pointer"
             >
-              {t.auth.resetFilter}
-            </button>
+              {lang === 'en' ? (
+                <>
+                  The{' '}
+                  <span ref={cinemaWordRef} className="inline-block will-change-transform">
+                    Mobile
+                  </span>{' '}
+                  <span ref={mobileWordRef} className="inline-block will-change-transform">
+                    Cinema
+                  </span>
+                </>
+              ) : (
+                <>
+                  Le{' '}
+                  <span ref={cinemaWordRef} className="inline-block will-change-transform">
+                    Cinéma
+                  </span>{' '}
+                  <span ref={mobileWordRef} className="inline-block will-change-transform">
+                    Mobile
+                  </span>
+                </>
+              )}
+            </h1>
+
+            <p
+              className="mt-3 max-w-md sm:max-w-xl mx-auto text-[13px] sm:text-base lg:text-[17px] font-medium leading-snug sm:leading-relaxed text-[#4B4C56] dark:text-white/85"
+              style={{
+                opacity: heroMounted ? 1 : 0,
+                transform: heroMounted ? 'translate3d(0,0,0)' : 'translate3d(0,16px,0)',
+                transition: 'opacity 720ms ease 110ms, transform 820ms cubic-bezier(0.16,1,0.3,1) 110ms',
+              }}
+            >
+              {t.auth.heroSubtitle}
+            </p>
+
+            {/* Clean Hero Action Row */}
+            <div
+              className="mt-5 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3"
+              style={{
+                opacity: heroMounted ? 1 : 0,
+                transform: heroMounted ? 'translate3d(0,0,0)' : 'translate3d(0,14px,0)',
+                transition: 'opacity 720ms ease 200ms, transform 820ms cubic-bezier(0.16,1,0.3,1) 200ms',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => handleOpenAuthModal('signup')}
+                className="min-h-[44px] px-6 py-2.5 rounded-full bg-[#111114] text-white dark:bg-white dark:text-[#111114] text-xs sm:text-sm font-bold hover:scale-[1.03] active:scale-[0.98] transition-transform cursor-pointer shadow-lg whitespace-nowrap"
+              >
+                {lang === 'en' ? 'Create my room' : 'Créer ma salle'}
+              </button>
+              <a
+                href="#showcase"
+                className="min-h-[44px] px-4 py-2.5 inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#2E2F38] dark:text-white/85 hover:text-[#6C151E] dark:hover:text-[#F5DABF] transition-colors whitespace-nowrap"
+              >
+                <span>{lang === 'en' ? 'Explore' : 'Découvrir'}</span>
+                <ArrowDown className="w-3.5 h-3.5" />
+              </a>
+            </div>
           </div>
-        ) : (
+        </main>
+
+        {/* Continuous Streaming Platforms Logo Marquee + Bottom TMDB Showcase */}
+        <section
+          aria-label={t.auth.navAll}
+          className="relative z-20 shrink-0 w-full flex flex-col items-center justify-end pt-0.5 pb-0 overflow-visible"
+        >
+          {/* Continuous Streaming Logos Marquee */}
+          <div className="relative z-10 w-full px-2 md:px-[15px] mb-3 sm:mb-4 overflow-hidden marquee-mask pointer-events-none">
+            <div className="flex w-max animate-marquee">
+              {[0, 1].map((dupIdx) => (
+                <div
+                  key={dupIdx}
+                  aria-hidden={dupIdx === 1}
+                  className="flex items-center gap-9 sm:gap-14 pr-9 sm:pr-14 shrink-0"
+                >
+                  {STREAMING_PLATFORMS.map((platform) => (
+                    <div
+                      key={`${dupIdx}-${platform.name}`}
+                      className={`flex items-center opacity-70 ${isLight ? 'brightness-0' : ''}`}
+                      title={platform.name}
+                    >
+                      {platform.render()}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {orderedItems.length === 0 ? (
+            <div className="mb-10 flex flex-col items-center gap-3 text-center px-4">
+              <p className="text-sm text-[#5B5C66] dark:text-white/65">{t.auth.noSearchMatch}</p>
+              <button
+                onClick={() => {
+                  setFilter('all');
+                  setQuery('');
+                  setRemoteItems(null);
+                }}
+                className="px-4 py-2 rounded-full bg-black/8 dark:bg-white/10 text-xs font-semibold text-[#111114] dark:text-white hover:bg-black/14 dark:hover:bg-white/18 transition-colors cursor-pointer"
+              >
+                {t.auth.resetFilter}
+              </button>
+            </div>
+          ) : (
           <>
             {/* Mobile Swipe Carousel (< 768px) — clean unclipped framing above safe-area dots */}
             <div className="relative z-20 w-full md:hidden flex flex-col items-center pb-safe">
               <div
                 ref={mobileCarouselRef}
                 onScroll={handleMobileScroll}
-                className="w-full flex items-center gap-3.5 overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar px-[13vw] pt-2 pb-8 touch-pan-x"
+                className="w-full flex items-center gap-3.5 overflow-x-auto snap-x snap-mandatory scroll-smooth no-scrollbar px-[13vw] pt-2 pb-8"
               >
                 {mobileItems.map((item, idx) => {
                   const isActive = idx === activeMobileIdx;
@@ -850,19 +1022,21 @@ export function AuthScreen() {
               )}
             </div>
 
-            {/* Desktop & Tablet Wider Fanned 5-Card Showcase (768px+) */}
-            <div className="relative z-20 hidden md:flex items-end justify-center w-full px-[15px]">
+            {/* Desktop & Tablet Wider & Taller Fanned 5-Card Showcase (extends flush into scroll) */}
+            <div className="relative z-30 hidden md:flex items-end justify-center w-full px-[12px] pt-2 pb-0 -mb-8 lg:-mb-12">
               {desktopItems.map((item, idx) => {
                 const isHovered = hoveredId === item.id;
                 const trailerKey = resolvedTrailers[item.id] ?? item.youtubeKey ?? null;
                 const isTrailerLoaded = Boolean(loadedTrailers[item.id]);
+                const isLeftOuter = idx === 0;
+                const isRightOuter = idx === desktopItems.length - 1;
 
                 const fanClass =
                   desktopItems.length === 5
                     ? FAN_LAYOUT[idx]
                     : idx === Math.floor(desktopItems.length / 2)
-                      ? 'z-30 md:translate-y-[30%]'
-                      : 'z-20 md:translate-y-[36%]';
+                      ? 'z-30 md:translate-y-0'
+                      : 'z-20 md:translate-y-[14px]';
 
                 const metaLine =
                   item.contentType === 'tv'
@@ -872,30 +1046,43 @@ export function AuthScreen() {
                 return (
                   <div
                     key={item.id}
-                    role="button"
-                    tabIndex={0}
-                    onMouseEnter={() => handleHoverCard(item)}
-                    onMouseLeave={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
-                    onFocus={() => handleHoverCard(item)}
-                    onBlur={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
-                    onClick={() => handleSelectCard(item)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        handleSelectCard(item);
-                      }
-                    }}
-                    style={{
-                      boxShadow: isHovered
-                        ? `0 24px 54px -10px rgba(108,21,30,0.65), 0 0 0 2px #6C151E`
-                        : `0 18px 40px -12px rgba(0,0,0,0.85)`,
-                    }}
-                    className={`group relative shrink-0 -mx-[0.65vw] w-[19.5vw] max-w-[300px] h-[min(420px,50vh)] lg:h-[min(500px,56vh)] rounded-[24px] overflow-hidden cursor-pointer border transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus:outline-none ${
-                      isHovered
-                        ? 'rotate-0 translate-y-[24%] scale-[1.05] z-50 border-[#6C151E]'
-                        : `border-white/25 ${fanClass}`
+                    ref={isLeftOuter ? leftCardRef : isRightOuter ? rightCardRef : undefined}
+                    className={`relative shrink-0 -mx-[0.8vw] w-[20.8vw] max-w-[330px] will-change-transform ${
+                      isHovered ? 'z-50' : desktopItems.length === 5 ? (idx === 2 ? 'z-30' : idx === 1 || idx === 3 ? 'z-20' : 'z-10') : 'z-20'
                     }`}
                   >
+                    <div>
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onMouseEnter={() => handleHoverCard(item)}
+                        onMouseLeave={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
+                        onFocus={() => handleHoverCard(item)}
+                        onBlur={() => setHoveredId((prev) => (prev === item.id ? null : prev))}
+                        onClick={() => handleSelectCard(item)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleSelectCard(item);
+                          }
+                        }}
+                        style={{
+                          boxShadow: isHovered
+                            ? `0 26px 56px -10px rgba(108,21,30,0.62), 0 0 0 2px #6C151E`
+                            : isLight
+                              ? `0 24px 48px -16px rgba(17,17,20,0.28)`
+                              : `0 22px 44px -14px rgba(0,0,0,0.85)`,
+                          opacity: heroMounted ? 1 : 0,
+                          transitionDelay: isHovered ? '0ms' : `${idx * 45}ms`,
+                        }}
+                        className={`group relative w-full h-[clamp(300px,45vh,460px)] lg:h-[clamp(350px,51vh,535px)] rounded-[26px] overflow-hidden cursor-pointer border transition-transform duration-400 ease-[cubic-bezier(0.22,1,0.36,1)] focus:outline-none ${
+                          isHovered
+                            ? 'rotate-0 md:-translate-y-4 scale-[1.04] z-50 border-[#6C151E]'
+                            : heroMounted
+                              ? `${isLight ? 'border-black/10' : 'border-white/20'} ${fanClass}`
+                              : 'border-white/20 translate-y-[48px] scale-[0.94] rotate-0 z-10'
+                        }`}
+                      >
                     <div
                       className="absolute inset-0"
                       style={{
@@ -959,35 +1146,51 @@ export function AuthScreen() {
                       </div>
                     </div>
 
-                    {/* Card Bottom Hover Bar (positioned above the bottom-clipped edge) */}
-                    <div
-                      className={`absolute inset-x-0 bottom-[29%] z-30 px-3 flex items-center justify-between gap-2 transition-all duration-200 ${
-                        isHovered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2 pointer-events-none'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white whitespace-nowrap">
-                        <Play className="w-3.5 h-3.5 fill-white text-white" />
-                        <span>{t.auth.trailerPlaying}</span>
-                      </span>
-
-                      {trailerKey && (
-                        <button
-                          type="button"
-                          onClick={(e) => togglePreviewMute(e, item.id)}
-                          aria-label={previewMuted ? 'Activer le son' : 'Couper le son'}
-                          className="w-7 h-7 rounded-full glass-clear hover:bg-black/80 text-white flex items-center justify-center transition-colors cursor-pointer"
+                        {/* Card Bottom Hover Bar */}
+                        <div
+                          className={`absolute inset-x-0 bottom-3 z-30 px-3 flex items-center justify-between gap-2 transition-all duration-200 ${
+                            isHovered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2 pointer-events-none'
+                          }`}
                         >
-                          {previewMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                        </button>
-                      )}
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white whitespace-nowrap">
+                            <Play className="w-3.5 h-3.5 fill-white text-white" />
+                            <span>{t.auth.trailerPlaying}</span>
+                          </span>
+
+                          {trailerKey && (
+                            <button
+                              type="button"
+                              onClick={(e) => togglePreviewMute(e, item.id)}
+                              aria-label={previewMuted ? 'Activer le son' : 'Couper le son'}
+                              className="w-7 h-7 rounded-full glass-clear hover:bg-black/80 text-white flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              {previewMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 );
               })}
             </div>
           </>
-        )}
-      </section>
+          )}
+        </section>
+      </div>
+
+      {/* Full Video-Inspired Scrollable Landing Experience (Light & Dark Mode) */}
+      <LandingSections
+        lang={lang}
+        theme={theme}
+        catalog={catalog}
+        platforms={STREAMING_PLATFORMS}
+        onToggleTheme={toggleTheme}
+        onToggleLang={setLang}
+        onOpenAuth={handleOpenAuthModal}
+        onOpenHowItWorks={() => setHowItWorksOpen(true)}
+        onSelectCatalog={handleSelectCard}
+      />
 
       {/* How PopcornPlay Works Liquid Glass Modal */}
       {howItWorksOpen && (
@@ -999,7 +1202,7 @@ export function AuthScreen() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-t-[26px] sm:rounded-[28px] glass p-4 sm:p-7 pb-safe space-y-4 sm:space-y-5 drop-shadow-[0_2px_10px_rgba(0,0,0,0.28)]"
+            className="w-full max-w-2xl max-h-[88dvh] overflow-y-auto rounded-t-[26px] sm:rounded-[28px] bg-[#14151B]/95 backdrop-blur-2xl border border-white/15 p-4 sm:p-7 pb-safe space-y-4 sm:space-y-5 shadow-[0_32px_90px_-20px_rgba(0,0,0,0.85)] text-white"
           >
             <div className="flex items-start justify-between gap-3 sm:gap-4">
               <div className="flex items-center gap-3">
@@ -1077,7 +1280,7 @@ export function AuthScreen() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-t-[26px] sm:rounded-[28px] overflow-hidden glass pb-safe"
+            className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-t-[26px] sm:rounded-[28px] overflow-hidden bg-[#14151B]/95 backdrop-blur-2xl border border-white/15 pb-safe shadow-[0_32px_90px_-20px_rgba(0,0,0,0.85)] text-white"
           >
             <div className="relative aspect-video bg-black">
               {selectedItem.youtubeKey ? (
@@ -1156,7 +1359,7 @@ export function AuthScreen() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[88dvh] overflow-y-auto rounded-t-[26px] sm:rounded-[28px] glass p-5 sm:p-7 pb-safe space-y-5"
+            className="w-full max-w-md max-h-[88dvh] overflow-y-auto rounded-t-[26px] sm:rounded-[28px] bg-[#14151B]/95 backdrop-blur-2xl border border-white/15 p-5 sm:p-7 pb-safe space-y-5 shadow-[0_32px_90px_-20px_rgba(0,0,0,0.85)] text-white"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">

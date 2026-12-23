@@ -2423,8 +2423,7 @@ export function createApiApp() {
         if (provider === 'brevo') {
           const senderEmail = (
             process.env.BREVO_SENDER_EMAIL?.trim() ||
-            process.env.SMTP_USER?.trim() ||
-            st.adminEmail
+            'mshallare25@gmail.com'
           );
           const senderName = process.env.BREVO_SENDER_NAME?.trim() || 'PopcornPlay';
           const resp = await fetch('https://api.brevo.com/v3/smtp/email', {

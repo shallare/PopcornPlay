@@ -304,7 +304,14 @@ export function Ambient({
   cinema?: boolean;
   themeId?: BackgroundThemeId;
 }) {
-  const { backgroundTheme, customBackgroundUrl, canUseLiveBg } = usePopcorn();
+  const {
+    backgroundTheme,
+    customBackgroundUrl,
+    canUseLiveBg,
+    isLivePreviewActive,
+    livePreviewRemainingSec,
+    setActiveTab,
+  } = usePopcorn();
   const preset = getBackgroundPreset(themeId ?? backgroundTheme);
   const [customFailed, setCustomFailed] = React.useState(false);
 
@@ -314,7 +321,8 @@ export function Ambient({
 
   const hasValidCustom = Boolean(customBackgroundUrl && !customFailed);
   const customIsVideo = hasValidCustom && isVideoBackgroundUrl(customBackgroundUrl);
-  const activeVideoUrl = canUseLiveBg
+  const liveAllowed = canUseLiveBg || isLivePreviewActive;
+  const activeVideoUrl = liveAllowed
     ? customIsVideo
       ? customBackgroundUrl!
       : !hasValidCustom && preset.mediaType === 'video' && preset.videoUrl
@@ -332,7 +340,6 @@ export function Ambient({
             <video
               key={activeVideoUrl}
               src={activeVideoUrl}
-              poster={preset.imageUrl}
               autoPlay
               loop
               muted
@@ -364,6 +371,17 @@ export function Ambient({
             className="absolute inset-0"
             style={{ background: preset.overlayCss }}
           />
+          {activeVideoUrl && isLivePreviewActive && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('profile')}
+              className="pointer-events-auto fixed left-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:left-auto md:right-4 md:bottom-4 z-50 px-3 py-1.5 rounded-full bg-black/70 backdrop-blur-md border border-amber-300/40 text-[11px] font-semibold text-[#F5DABF] hover:bg-black/85 flex items-center gap-2 cursor-pointer transition-colors shadow-lg"
+            >
+              <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse" />
+              <span className="tabular-nums">Aperçu Live · {livePreviewRemainingSec}s</span>
+              <span className="hidden sm:inline text-white/75">· Débloquer</span>
+            </button>
+          )}
         </>
       )}
       {cinema && (

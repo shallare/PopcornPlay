@@ -153,7 +153,7 @@ export function AdminPaymentsPanel() {
           <span>
             {emailStatus.configured
               ? `Alertes e-mail actives (${emailStatus.provider.toUpperCase()}) vers ${emailStatus.adminEmail}.`
-              : `Alertes auto vers ${emailStatus.adminEmail} prêtes : ajoutez BREVO_API_KEY (et BREVO_SENDER_EMAIL vérifié sur Brevo) dans les variables d’environnement pour activer l’envoi automatique.`}
+              : `Alertes auto vers ${emailStatus.adminEmail} prêtes : ajoutez BREVO_API_KEY (expéditeur : mshallare25@gmail.com) dans les variables d’environnement pour activer l’envoi automatique.`}
           </span>
         </div>
       )}

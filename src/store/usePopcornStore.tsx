@@ -140,6 +140,8 @@ interface PopcornContextValue {
   effectivePlan: PlanTier;
   canUseLiveBg: boolean;
   canUse3DChars: boolean;
+  livePreviewRemainingSec: number;
+  isLivePreviewActive: boolean;
   paymentConfig: PaymentConfig;
   paymentRequests: PaymentRequestItem[];
   promoCodes: PromoCodeItem[];
@@ -494,6 +496,37 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     [effectivePlan, profile?.owned_packs, isAdmin]
   );
 
+  const [livePreviewExpiresAt, setLivePreviewExpiresAt] = useState<number | null>(null);
+  const [livePreviewRemainingSec, setLivePreviewRemainingSec] = useState(0);
+  const isLivePreviewActive = !canUseLiveBg && livePreviewExpiresAt !== null && livePreviewRemainingSec > 0;
+
+  useEffect(() => {
+    if (canUseLiveBg && livePreviewExpiresAt !== null) {
+      setLivePreviewExpiresAt(null);
+      setLivePreviewRemainingSec(0);
+    }
+  }, [canUseLiveBg, livePreviewExpiresAt]);
+
+  useEffect(() => {
+    if (livePreviewExpiresAt === null) return;
+    const tick = () => {
+      const remainingMs = livePreviewExpiresAt - Date.now();
+      if (remainingMs <= 0) {
+        setLivePreviewExpiresAt(null);
+        setLivePreviewRemainingSec(0);
+        setCustomBackgroundUrlState((prev) => (prev && isVideoBackgroundUrl(prev) ? null : prev));
+        setBackgroundThemeState((prev) =>
+          getBackgroundPreset(prev).mediaType === 'video' ? 'lounge' : prev
+        );
+      } else {
+        setLivePreviewRemainingSec(Math.ceil(remainingMs / 1000));
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [livePreviewExpiresAt]);
+
   // Unified spatial glassmorphism theme
   useEffect(() => {
     document.documentElement.classList.add('dark');
@@ -600,6 +633,8 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         setPreferredPlatformState('ALL');
         setBackgroundThemeState('lounge');
         setCustomBackgroundUrlState(null);
+        setLivePreviewExpiresAt(null);
+        setLivePreviewRemainingSec(0);
         setPreferredAudioLangState('fr');
         setPreferredQualityState('1080p');
         setAutoplayNextState(true);
@@ -1366,7 +1401,17 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
 
   const setBackgroundTheme = (theme: BackgroundThemeId) => {
     const preset = getBackgroundPreset(theme);
-    if (preset.mediaType === 'video' && !canUseLiveBg) return;
+    const isVideo = preset.mediaType === 'video' && Boolean(preset.videoUrl);
+    if (isVideo && !canUseLiveBg) {
+      const expiresAt = Date.now() + 30_000;
+      setLivePreviewExpiresAt(expiresAt);
+      setLivePreviewRemainingSec(30);
+      setBackgroundThemeState(theme);
+      setCustomBackgroundUrlState(null);
+      return;
+    }
+    setLivePreviewExpiresAt(null);
+    setLivePreviewRemainingSec(0);
     setBackgroundThemeState(theme);
     setCustomBackgroundUrlState(null);
     if (uid) saveLocalPrefs(uid, { backgroundTheme: theme, customBackgroundUrl: null });
@@ -1374,7 +1419,16 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
 
   const setCustomBackgroundUrl = (url: string | null) => {
     const cleaned = url ? url.trim().slice(0, 1200) : null;
-    if (cleaned && isVideoBackgroundUrl(cleaned) && !canUseLiveBg) return;
+    const isVideo = Boolean(cleaned && isVideoBackgroundUrl(cleaned));
+    if (isVideo && !canUseLiveBg) {
+      const expiresAt = Date.now() + 30_000;
+      setLivePreviewExpiresAt(expiresAt);
+      setLivePreviewRemainingSec(30);
+      setCustomBackgroundUrlState(cleaned);
+      return;
+    }
+    setLivePreviewExpiresAt(null);
+    setLivePreviewRemainingSec(0);
     setCustomBackgroundUrlState(cleaned || null);
     if (uid) saveLocalPrefs(uid, { customBackgroundUrl: cleaned || null });
   };
@@ -3134,6 +3188,8 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         effectivePlan,
         canUseLiveBg,
         canUse3DChars,
+        livePreviewRemainingSec,
+        isLivePreviewActive,
         paymentConfig,
         paymentRequests,
         promoCodes,

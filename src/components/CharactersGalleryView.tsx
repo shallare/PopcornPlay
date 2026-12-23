@@ -20,9 +20,11 @@ export function CharactersGalleryView() {
   const [remoteResults, setRemoteResults] = useState<CharacterPreset[] | null>(null);
   const [searchingRemote, setSearchingRemote] = useState(false);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [previewChar, setPreviewChar] = useState<CharacterPreset | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
-  const activeCharacter = resolveCharacterByAvatarUrl(profile?.avatar_url) ?? CHARACTER_PRESETS[0];
+  const equippedCharacter = resolveCharacterByAvatarUrl(profile?.avatar_url) ?? CHARACTER_PRESETS[0];
+  const activeCharacter = !canUse3DChars && previewChar ? previewChar : equippedCharacter;
 
   const filteredCharacters = useMemo(() => {
     if (remoteResults) return remoteResults;
@@ -39,52 +41,6 @@ export function CharactersGalleryView() {
   }, [selectedCategory, search, remoteResults]);
 
   if (!profile) return null;
-
-  if (!canUse3DChars) {
-    return (
-      <div className="w-full space-y-5 pb-10">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setActiveTab('settings')}
-            className="min-h-[38px] px-3.5 py-2 rounded-full glass-clear hover:bg-white/20 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Retour</span>
-          </button>
-          <h1 className="font-display text-xl sm:text-2xl font-bold text-white flex items-center gap-2">
-            <Lock className="w-5 h-5 text-amber-300 shrink-0" />
-            <span>Personnages 3D réservés</span>
-          </h1>
-        </div>
-
-        <div className="liquid-glass-card rounded-[24px] p-6 sm:p-10 text-center space-y-4 border border-amber-300/30">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-[#6C151E]/85 border border-amber-300/40 text-amber-300 flex items-center justify-center">
-            <Crown className="w-7 h-7" />
-          </div>
-          <div className="space-y-1.5 max-w-lg mx-auto">
-            <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
-              Débloquez les {CHARACTER_PRESETS.length} personnages 3D animés
-            </h2>
-            <p className="text-xs sm:text-sm text-white/75">
-              Les comptes gratuits affichent uniquement leur photo de profil sur les fauteuils. Passez au plan{' '}
-              <span className="text-[#F5DABF] font-bold">Loge (5 000 FCFA/mois)</span>,{' '}
-              <span className="text-amber-300 font-bold">VVIP à vie</span> ou débloquez le{' '}
-              <span className="text-[#F5DABF] font-bold">Pack Personnages 3D (1 200 FCFA)</span> pour équiper un avatar 3D animé.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setActiveTab('profile')}
-            className="px-6 py-3 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer transition-colors"
-          >
-            <Crown className="w-4 h-4" />
-            <span>Voir les plans &amp; débloquer</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   const visibleCharacters = filteredCharacters.slice(0, visibleCount);
   const remainingCount = Math.max(0, filteredCharacters.length - visibleCharacters.length);
@@ -103,36 +59,67 @@ export function CharactersGalleryView() {
   };
 
   const handleSelectCharacter = (char: CharacterPreset) => {
-    updateProfile({ avatar_url: char.avatarUrl });
+    if (canUse3DChars) {
+      updateProfile({ avatar_url: char.avatarUrl });
+    } else {
+      setPreviewChar(char);
+    }
     if (window.scrollY > 220) {
       stageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   };
 
   return (
-    <div className="w-full space-y-5 pb-10">
+    <div className="w-full space-y-4 sm:space-y-5 pb-10">
       {/* Header + Back Button */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={() => setActiveTab('settings')}
-            className="min-h-[38px] px-3.5 py-2 rounded-full glass-clear hover:bg-white/20 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+            className="min-h-[40px] px-3.5 py-2 rounded-full glass-clear hover:bg-white/20 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Retour</span>
           </button>
           <div className="min-w-0">
-            <h1 className="font-display text-xl sm:text-2xl font-bold text-white flex items-center gap-2 truncate">
+            <h1 className="font-display text-lg sm:text-2xl font-bold text-white flex items-center gap-2 truncate">
               <Sparkles className="w-5 h-5 text-[#F5DABF] shrink-0" />
               <span>Personnages 3D ({CHARACTER_PRESETS.length})</span>
             </h1>
             <p className="text-xs text-white/70 truncate">
-              Déplacez librement le personnage en 3D et déclenchez ses animations
+              {canUse3DChars
+                ? 'Déplacez librement le personnage en 3D et déclenchez ses animations'
+                : 'Aperçu libre · Sélection réservée aux plans Loge+, VVIP à vie ou Pack 3D'}
             </p>
           </div>
         </div>
+
+        {!canUse3DChars && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('profile')}
+            className="min-h-[40px] px-4 py-2 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          >
+            <Crown className="w-3.5 h-3.5" />
+            <span>Débloquer la sélection</span>
+          </button>
+        )}
       </div>
+
+      {/* Non-blocking Free Mode Notice */}
+      {!canUse3DChars && (
+        <div className="glass-clear rounded-[16px] px-4 py-3 border border-amber-300/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <p className="text-xs text-white/80 flex items-center gap-2">
+            <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span>
+              Mode gratuit : vous pouvez explorer et manipuler tous les personnages en 3D. Pour en équiper un dans vos salles, passez à{' '}
+              <strong className="text-[#F5DABF]">Loge</strong>, <strong className="text-amber-300">VVIP à vie</strong> ou au{' '}
+              <strong className="text-[#F5DABF]">Pack 3D (1 200 FCFA)</strong>.
+            </span>
+          </p>
+        </div>
+      )}
 
       {/* Spacious Interactive 3D Stage */}
       <div
@@ -146,13 +133,22 @@ export function CharactersGalleryView() {
           priority="high"
           interactive
           showMoveButton
-          className="w-full h-[230px] sm:h-[260px] rounded-[18px] border border-[#F5DABF]/30 bg-[#120d11]"
+          className="w-full h-[220px] sm:h-[260px] rounded-[18px] border border-[#F5DABF]/30 bg-[#120d11]"
         />
 
         <div className="space-y-3 min-w-0">
-          <div className="flex items-center gap-2 text-xs text-[#F5DABF] font-semibold">
-            <Check className="w-4 h-4 shrink-0" />
-            <span>Utilisé comme avatar</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+            {canUse3DChars ? (
+              <span className="inline-flex items-center gap-1.5 text-[#F5DABF]">
+                <Check className="w-4 h-4 shrink-0" />
+                <span>Utilisé comme avatar</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-amber-300">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Aperçu uniquement · Non sélectionnable</span>
+              </span>
+            )}
             <span aria-hidden="true" className="text-white/40">
               ·
             </span>
@@ -170,9 +166,22 @@ export function CharactersGalleryView() {
             </span>
           </p>
 
-          <p className="text-xs text-white/60">
-            Sélectionnez n’importe quel personnage dans la grille ci-dessous pour l’inspecter en 3D et l’équiper dans les salles cinéma.
-          </p>
+          {canUse3DChars ? (
+            <p className="text-xs text-white/60">
+              Sélectionnez n’importe quel personnage dans la grille ci-dessous pour l’inspecter en 3D et l’équiper dans les salles cinéma.
+            </p>
+          ) : (
+            <div className="pt-1 flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('profile')}
+                className="min-h-[42px] px-5 py-2.5 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+              >
+                <Crown className="w-4 h-4" />
+                <span>Débloquer pour équiper cet avatar</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

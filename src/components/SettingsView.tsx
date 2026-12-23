@@ -70,6 +70,8 @@ export function SettingsView() {
     profile,
     canUseLiveBg,
     canUse3DChars,
+    livePreviewRemainingSec,
+    isLivePreviewActive,
     lang,
     setLang,
     setActiveTab,
@@ -116,7 +118,14 @@ export function SettingsView() {
   const [resolvingBg, setResolvingBg] = useState(false);
   const [bgFeedback, setBgFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const activeCharacter = resolveCharacterByAvatarUrl(profile?.avatar_url);
+  const [previewCharId, setPreviewCharId] = useState<string | null>(null);
+  const equippedCharacter = resolveCharacterByAvatarUrl(profile?.avatar_url);
+  const previewCharacter = previewCharId
+    ? CHARACTER_PRESETS.find((c) => c.id === previewCharId) ?? null
+    : null;
+  const activeCharacter = !canUse3DChars
+    ? previewCharacter ?? equippedCharacter ?? CHARACTER_PRESETS[0]
+    : equippedCharacter;
   // Put selected character first in the Settings scrollable row (16 live 3D avatars shown inline, 62 via "Voir tout")
   const shelfCharacters = useMemo(() => {
     const base = CHARACTER_PRESETS.slice(0, 16);
@@ -180,18 +189,17 @@ export function SettingsView() {
     }
     if (trimmed.startsWith('/assets/') || trimmed.startsWith('/api/background/stream')) {
       setCustomBackgroundUrl(trimmed);
-      setBgFeedback({ ok: true, text: 'Arrière-plan appliqué sans audio en boucle.' });
+      setBgFeedback({
+        ok: true,
+        text:
+          !canUseLiveBg && isVideoBackgroundUrl(trimmed)
+            ? 'Aperçu Live activé pendant 30 secondes, puis retour automatique sur image fixe.'
+            : 'Arrière-plan appliqué sans audio en boucle.',
+      });
       return;
     }
     if (!/^https?:\/\//i.test(trimmed)) {
       setBgFeedback({ ok: false, text: 'Entrez un lien https:// valide (Pinterest, .mp4 ou image).' });
-      return;
-    }
-    if (!canUseLiveBg && isVideoBackgroundUrl(trimmed)) {
-      setBgFeedback({
-        ok: false,
-        text: 'Les fonds vidéo Live (.mp4) nécessitent le plan Fauteuil (2 500 FCFA/mois) ou le Pack Fonds Live (1 000 FCFA).',
-      });
       return;
     }
     setResolvingBg(true);
@@ -211,20 +219,15 @@ export function SettingsView() {
         });
         return;
       }
-      if (data.mediaType === 'video' && !canUseLiveBg) {
-        setBgFeedback({
-          ok: false,
-          text: 'Vidéo Live réservée aux plans Fauteuil+, VVIP à vie ou Pack Fonds Live (1 000 FCFA).',
-        });
-        return;
-      }
       setCustomBackgroundUrl(data.url);
       setCustomUrlInput(data.url);
       setBgFeedback({
         ok: true,
         text:
           data.mediaType === 'video'
-            ? 'Vidéo live détectée et appliquée en boucle sans audio !'
+            ? canUseLiveBg
+              ? 'Vidéo live détectée et appliquée en boucle sans audio !'
+              : 'Aperçu Live activé pendant 30 secondes, puis retour automatique sur image fixe.'
             : 'Image personnalisée appliquée en arrière-plan !',
       });
     } catch {
@@ -256,97 +259,97 @@ export function SettingsView() {
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+              <h2 className="font-display text-lg font-bold text-white flex flex-wrap items-center gap-2">
                 <span>Personnages 3D ({CHARACTER_PRESETS.length})</span>
                 {!canUse3DChars && (
-                  <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-300/35 text-[10px] font-bold inline-flex items-center gap-1">
+                  <span className="px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-200 border border-amber-300/35 text-[10px] font-bold inline-flex items-center gap-1">
                     <Lock className="w-2.5 h-2.5" />
-                    Loge / Pack 3D
+                    Aperçu libre
                   </span>
                 )}
               </h2>
               <p className="text-xs text-white/70">
                 {canUse3DChars
                   ? 'Faites pivoter librement votre personnage en 3D et lancez ses animations'
-                  : 'Réservé aux plans Loge+, VVIP à vie ou Pack Personnages 3D (1 200 FCFA)'}
+                  : 'Explorez tous les persos en 3D · Sélection réservée à Loge+, VVIP à vie ou Pack 3D'}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={() => setActiveTab(canUse3DChars ? 'characters' : 'profile')}
-            className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+            onClick={() => setActiveTab('characters')}
+            className="min-h-[40px] px-3.5 py-1.5 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
           >
-            <span>{canUse3DChars ? `Voir tout (${CHARACTER_PRESETS.length})` : 'Débloquer'}</span>
+            <span>Voir tout ({CHARACTER_PRESETS.length})</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {canUse3DChars ? (
-          <>
-            {activeCharacter && (
-              <div className="glass-clear rounded-[20px] p-3.5 flex flex-col sm:flex-row items-center gap-4 border border-white/12">
-                <SketchfabLiveViewport
-                  uid={activeCharacter.uid}
-                  thumbUrl={activeCharacter.thumbUrl}
-                  name={activeCharacter.name}
-                  priority="high"
-                  interactive
-                  showMoveButton
-                  className="w-full sm:w-[270px] h-[185px] rounded-[16px] border border-[#F5DABF]/35 bg-[#120d11] shrink-0"
-                />
-                <div className="min-w-0 flex-1 w-full space-y-1.5 text-center sm:text-left">
-                  <div className="flex items-center justify-center sm:justify-start gap-2 text-xs text-[#F5DABF] font-semibold">
-                    <CharacterAvatar
-                      avatarUrl={activeCharacter.avatarUrl}
-                      displayName={activeCharacter.name}
-                      size={20}
-                    />
-                    <span>Personnage actif</span>
-                    <span aria-hidden="true" className="text-white/40">
-                      ·
-                    </span>
-                    <span className="text-white/70 font-medium truncate">{activeCharacter.category}</span>
-                  </div>
-                  <p className="font-display text-lg font-bold text-white truncate">{activeCharacter.name}</p>
-                  <p className="text-xs text-white/65">
-                    Glisser pour bouger · Molette pour zoomer · Bouton « Mouvement » pour animer
-                  </p>
-                </div>
-              </div>
-            )}
-
-            <SketchfabCharacterGallery
-              characters={shelfCharacters}
-              selectedId={activeCharacter?.id}
-              onSelect={(char) => updateProfile({ avatar_url: char.avatarUrl })}
-              layout="row"
-              stageHeightClass="h-[132px]"
+        {activeCharacter && (
+          <div className="glass-clear rounded-[20px] p-3.5 flex flex-col sm:flex-row items-center gap-4 border border-white/12">
+            <SketchfabLiveViewport
+              uid={activeCharacter.uid}
+              thumbUrl={activeCharacter.thumbUrl}
+              name={activeCharacter.name}
+              priority="high"
+              interactive
+              showMoveButton
+              className="w-full sm:w-[270px] h-[185px] rounded-[16px] border border-[#F5DABF]/35 bg-[#120d11] shrink-0"
             />
-          </>
-        ) : (
-          <div className="glass-clear rounded-[18px] p-5 border border-amber-300/25 flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="flex items-center gap-3 text-center sm:text-left flex-col sm:flex-row">
-              <div className="w-11 h-11 rounded-2xl bg-amber-400/15 border border-amber-300/35 text-amber-300 flex items-center justify-center shrink-0">
-                <Lock className="w-5 h-5" />
+            <div className="min-w-0 flex-1 w-full space-y-2 text-center sm:text-left">
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs font-semibold">
+                <CharacterAvatar
+                  avatarUrl={activeCharacter.avatarUrl}
+                  displayName={activeCharacter.name}
+                  size={20}
+                />
+                {canUse3DChars ? (
+                  <span className="text-[#F5DABF]">Personnage actif</span>
+                ) : (
+                  <span className="text-amber-300 inline-flex items-center gap-1">
+                    <Lock className="w-3 h-3" />
+                    Aperçu uniquement
+                  </span>
+                )}
+                <span aria-hidden="true" className="text-white/40">
+                  ·
+                </span>
+                <span className="text-white/70 font-medium truncate">{activeCharacter.category}</span>
               </div>
-              <div className="space-y-0.5">
-                <p className="text-sm font-bold text-white">Non inclus dans le plan gratuit Strapontin</p>
-                <p className="text-xs text-white/70">
-                  En mode gratuit, seule votre photo de profil s’affiche sur les fauteuils. Passez au plan Loge (5 000 FCFA/mois), VVIP à vie ou prenez le Pack Personnages 3D (1 200 FCFA).
-                </p>
-              </div>
+              <p className="font-display text-lg font-bold text-white truncate">{activeCharacter.name}</p>
+              <p className="text-xs text-white/65">
+                Glisser pour bouger · Molette pour zoomer · Bouton « Mouvement » pour animer
+              </p>
+              {!canUse3DChars && (
+                <div className="pt-1 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('profile')}
+                    className="min-h-[40px] px-4 py-2 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Débloquer pour équiper</span>
+                  </button>
+                </div>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('profile')}
-              className="px-4 py-2.5 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white text-xs font-bold shrink-0 cursor-pointer transition-colors"
-            >
-              Voir les offres
-            </button>
           </div>
         )}
+
+        <SketchfabCharacterGallery
+          characters={shelfCharacters}
+          selectedId={activeCharacter?.id}
+          onSelect={(char) => {
+            if (canUse3DChars) {
+              updateProfile({ avatar_url: char.avatarUrl });
+            } else {
+              setPreviewCharId(char.id);
+            }
+          }}
+          layout="row"
+          stageHeightClass="h-[132px]"
+        />
       </section>
 
       {/* 2. Real Background Images + Live Cinema Backdrops + Custom Pinterest / Web URL */}
@@ -417,63 +420,54 @@ export function SettingsView() {
                 : bg.period === bgPeriodFilter
           ).map((bg) => {
             const isVideo = bg.mediaType === 'video' && Boolean(bg.videoUrl);
-            const isLocked = isVideo && !canUseLiveBg;
-            const active = !customBackgroundUrl && backgroundTheme === bg.id && !isLocked;
+            const active = !customBackgroundUrl && backgroundTheme === bg.id;
+            const isPreviewingThis = active && isVideo && isLivePreviewActive;
             return (
               <button
                 key={bg.id}
                 type="button"
                 onClick={() => {
-                  if (isLocked) {
-                    setBgFeedback({
-                      ok: false,
-                      text: 'Les fonds vidéo Live (.mp4) nécessitent le plan Fauteuil (2 500 FCFA/mois), VVIP à vie ou le Pack Fonds Live (1 000 FCFA).',
-                    });
-                    return;
-                  }
                   setCustomBackgroundUrl(null);
-                  setBgFeedback(null);
                   setBackgroundTheme(bg.id);
+                  if (isVideo && !canUseLiveBg) {
+                    setBgFeedback({
+                      ok: true,
+                      text: `Aperçu Live « ${bg.name} » activé pendant 30 s, puis retour automatique sur image fixe.`,
+                    });
+                  } else {
+                    setBgFeedback(null);
+                  }
                 }}
                 className={`group relative rounded-[18px] overflow-hidden text-left transition-all cursor-pointer ${
                   active
                     ? 'ring-2 ring-[#F5DABF] gold-glow'
-                    : isLocked
-                      ? 'ring-1 ring-amber-300/25 opacity-85 hover:opacity-100'
-                      : 'ring-1 ring-white/18 hover:ring-white/40'
+                    : 'ring-1 ring-white/18 hover:ring-white/40'
                 }`}
               >
                 <div className="h-24 w-full relative overflow-hidden bg-black/50">
-                  {isVideo && !isLocked ? (
+                  {isVideo && (canUseLiveBg || isPreviewingThis) ? (
                     <video
                       src={bg.videoUrl}
-                      poster={bg.imageUrl}
                       autoPlay
                       loop
                       muted
                       playsInline
-                      preload="metadata"
+                      preload="auto"
                       className="w-full h-full object-cover pointer-events-none transition-transform duration-300 group-hover:scale-105"
                     />
                   ) : (
                     <img
                       src={bg.imageUrl}
                       alt={bg.name}
-                      className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 ${
-                        isLocked ? 'grayscale-[45%] brightness-[0.65]' : ''
-                      }`}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                     />
                   )}
                   <div className="absolute inset-0" style={{ background: bg.overlayCss }} />
                   <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[10px] font-semibold text-white/90 inline-flex items-center gap-1">
                     {isVideo ? (
                       <>
-                        {isLocked ? (
-                          <Lock className="w-2.5 h-2.5 text-amber-300" />
-                        ) : (
-                          <Video className="w-2.5 h-2.5 text-[#F5DABF]" />
-                        )}
-                        <span>{isLocked ? 'Live · Verrouillé' : 'Live .mp4'}</span>
+                        <Video className="w-2.5 h-2.5 text-[#F5DABF]" />
+                        <span>{canUseLiveBg ? 'Live .mp4' : 'Essai 30s'}</span>
                       </>
                     ) : bg.period === 'day' ? (
                       <>
@@ -488,21 +482,18 @@ export function SettingsView() {
                     )}
                   </span>
                   {active && (
-                    <span className="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-[#F5DABF] text-[#1C1410] text-[10px] font-bold inline-flex items-center gap-1 shadow">
+                    <span className="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-[#F5DABF] text-[#1C1410] text-[10px] font-bold inline-flex items-center gap-1 shadow tabular-nums">
                       <Check className="w-3 h-3" />
-                      Actif
-                    </span>
-                  )}
-                  {isLocked && (
-                    <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-amber-400/90 text-[#1C1410] text-[10px] font-extrabold shadow">
-                      Fauteuil+
+                      {isPreviewingThis ? `${livePreviewRemainingSec}s` : 'Actif'}
                     </span>
                   )}
                 </div>
                 <div className="p-3 bg-black/50 backdrop-blur-md">
                   <p className="text-xs font-bold text-white truncate">{bg.name}</p>
                   <p className="text-[11px] text-white/65 truncate">
-                    {isLocked ? 'Plan Fauteuil ou Pack Fonds Live' : bg.subtitle}
+                    {isVideo && !canUseLiveBg
+                      ? 'Aperçu 30 s gratuit · retour image fixe'
+                      : bg.subtitle}
                   </p>
                 </div>
               </button>
@@ -514,15 +505,13 @@ export function SettingsView() {
         <div className="pt-4 border-t border-white/12 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold uppercase tracking-wider text-[#F5DABF] flex items-center gap-1.5">
-              {canUseLiveBg ? <LinkIcon className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-amber-300" />}
-              {canUseLiveBg
-                ? 'Vidéo Live (.mp4), Pinterest (pin.it) ou Image URL'
-                : 'Image URL personnalisée (vidéo Live dès Fauteuil)'}
+              <LinkIcon className="w-3.5 h-3.5" />
+              <span>Vidéo Live (.mp4), Pinterest (pin.it) ou Image URL</span>
             </p>
             <span className="text-[11px] text-white/60">
               {canUseLiveBg
                 ? 'Sans audio en boucle · Ex: https://pin.it/3kYjfchXu ou lien .mp4 direct'
-                : 'Débloquez les vidéos Live via Fauteuil+ ou Pack Fonds Live'}
+                : 'Mode gratuit : aperçu vidéo Live 30 s, puis retour sur image fixe'}
             </span>
           </div>
 

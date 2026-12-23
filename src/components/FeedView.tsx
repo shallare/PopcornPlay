@@ -167,7 +167,7 @@ export function RoomCard({ room }: { room: Room }) {
   const isRequested = requestedRoomIds.includes(room.id);
 
   return (
-    <div className="liquid-glass-card rounded-[18px] overflow-hidden w-[250px] sm:w-[295px] shrink-0 flex flex-col group transition-transform duration-200 hover:-translate-y-0.5">
+    <div className="liquid-glass-card rounded-[18px] overflow-hidden w-[min(272px,78vw)] sm:w-[295px] shrink-0 flex flex-col group transition-transform duration-200 hover:-translate-y-0.5">
       <div className="relative h-36 bg-black/50 overflow-hidden">
         {room.poster_url ? (
           <img
@@ -1140,14 +1140,34 @@ export function FeedView({
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-white/15 backdrop-blur-md border border-white/20 text-white text-[10px] font-semibold">
                 {hero.platform ?? t.feed.featured}
               </span>
-              <span className="text-[11px] font-medium text-white/80 tabular-nums">
-                ★ {hero.rating.toFixed(1)}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-medium text-white/80 tabular-nums">
+                  ★ {hero.rating.toFixed(1)}
+                </span>
+                <div className="flex sm:hidden items-center gap-1">
+                  <button
+                    onClick={() =>
+                      setHeroIdx((i) => (i - 1 + safeHeroPool.length) % safeHeroPool.length)
+                    }
+                    aria-label="Précédent"
+                    className="w-8 h-8 rounded-full bg-black/45 backdrop-blur-md border border-white/20 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => setHeroIdx((i) => (i + 1) % safeHeroPool.length)}
+                    aria-label="Suivant"
+                    className="w-8 h-8 rounded-full bg-black/45 backdrop-blur-md border border-white/20 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-4">
-              <div className="space-y-1.5 max-w-lg">
-                <div className="flex items-center gap-2 text-[11px] text-white/80">
+              <div className="space-y-1.5 max-w-lg min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-white/80">
                   <span>{hero.category}</span>
                   <span aria-hidden="true">·</span>
                   <span className="tabular-nums">{hero.releaseYear}</span>
@@ -1161,38 +1181,38 @@ export function FeedView({
                   {hero.overview}
                 </p>
 
-                <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2 pt-1.5">
                   <button
                     onClick={() => onSelectCatalogForRoom(hero)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Play className="w-3 h-3 fill-current" />
+                    <Play className="w-3.5 h-3.5 fill-current" />
                     <span>{t.feed.watchTogether}</span>
                   </button>
 
                   <button
                     onClick={() => toggleWatchlist(hero.id)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold backdrop-blur-md border border-white/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold backdrop-blur-md border border-white/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       heroSaved
                         ? 'bg-[#6C151E] text-white'
                         : 'bg-white/15 text-white hover:bg-white/25'
                     }`}
                   >
-                    {heroSaved ? <Check className="w-3 h-3" /> : <Bookmark className="w-3 h-3" />}
+                    {heroSaved ? <Check className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}
                     <span>{t.feed.myList}</span>
                   </button>
 
                   <button
                     onClick={() => setSelectedTitle(hero)}
                     aria-label={t.feed.discover}
-                    className="w-8 h-8 rounded-full bg-white/15 backdrop-blur-md border border-white/20 text-white hover:bg-white/25 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                    className="w-10 h-10 sm:w-8 sm:h-8 rounded-full bg-white/15 backdrop-blur-md border border-white/20 text-white hover:bg-white/25 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                   >
-                    <MoreHorizontal className="w-3.5 h-3.5" />
+                    <MoreHorizontal className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                   </button>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 self-end shrink-0">
+              <div className="hidden sm:flex items-center gap-1.5 self-end shrink-0">
                 <button
                   onClick={() =>
                     setHeroIdx((i) => (i - 1 + safeHeroPool.length) % safeHeroPool.length)

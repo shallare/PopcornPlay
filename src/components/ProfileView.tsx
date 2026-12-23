@@ -267,7 +267,7 @@ export function ProfileView() {
               <span>
                 {canUse3DChars
                   ? `Explorer les ${CHARACTER_PRESETS.length} personnages 3D`
-                  : `Personnages 3D (dès Loge / Pack 3D)`}
+                  : `Aperçu des ${CHARACTER_PRESETS.length} persos 3D (sélection Loge+ / Pack 3D)`}
               </span>
             </button>
           </div>
@@ -391,7 +391,7 @@ export function ProfileView() {
                 amountFcfa: PASS_24H_PRICE_FCFA,
               })
             }
-            className="px-5 py-2.5 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white font-bold text-xs shrink-0 cursor-pointer transition-colors"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-5 py-2.5 rounded-full bg-[#F5DABF] text-[#1C1410] hover:bg-white font-bold text-xs shrink-0 cursor-pointer transition-colors"
           >
             Prendre un Pass 24h
           </button>
@@ -428,7 +428,7 @@ export function ProfileView() {
                 });
               }
             }}
-            className="px-5 py-2.5 rounded-full bg-amber-300 text-[#1C1410] hover:bg-amber-200 disabled:opacity-60 font-extrabold text-xs shrink-0 cursor-pointer transition-colors"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-5 py-2.5 rounded-full bg-amber-300 text-[#1C1410] hover:bg-amber-200 disabled:opacity-60 font-extrabold text-xs shrink-0 cursor-pointer transition-colors"
           >
             {effectivePlan === 'vvip' && !isAdmin
               ? 'VVIP actif'
@@ -438,7 +438,7 @@ export function ProfileView() {
           </button>
         </div>
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
           {PLAN_ORDER.map((id) => {
             const p = t.plans[id];
             const Icon = PLAN_ICONS[id];

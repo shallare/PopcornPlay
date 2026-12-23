@@ -17,6 +17,7 @@ import {
   Mic,
   MicOff,
   Minimize2,
+  MoreHorizontal,
   Pause,
   Play,
   Plus,
@@ -138,6 +139,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const [sourcePanelOpen, setSourcePanelOpen] = useState(false);
   const [playerPrefsOpen, setPlayerPrefsOpen] = useState(false);
   const [episodePanelOpen, setEpisodePanelOpen] = useState(false);
+  const [roomMenuOpen, setRoomMenuOpen] = useState(false);
   const [socialModalTab, setSocialModalTab] = useState<'queue' | 'quiz' | null>(null);
   const [autoMarathon, setAutoMarathon] = useState<boolean>(autoplayNext);
   const [tvSeasons, setTvSeasons] = useState<{ seasonNumber: number; name: string; episodeCount: number }[]>([]);
@@ -1614,232 +1616,315 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           : t.cinema.targetMany.replace('{n}', String(audioTargets.length));
 
   return (
-    <div className="cinema-forced-dark min-h-[100dvh] md:h-[100dvh] md:overflow-hidden bg-[#040305] text-white relative flex flex-col justify-between">
-      {/* Deep Theater Ambience & Red Wall Radial Glow (hidden during fullscreen to free GPU compositor) */}
+    <div className="cinema-forced-dark min-h-[100dvh] md:h-[100dvh] md:overflow-hidden bg-[#060508] text-white relative flex flex-col">
+      {/* Subtle Theater Ambient Glow (hidden during fullscreen to free GPU compositor) */}
       {!isFullscreen && (
         <div
           className="pointer-events-none fixed inset-0 z-0"
           style={{
             background:
-              'radial-gradient(ellipse 65% 42% at 50% 24%, rgba(255,244,214,0.13) 0%, rgba(108,21,30,0.16) 44%, rgba(4,3,5,0.98) 82%)',
+              'radial-gradient(ellipse 72% 45% at 50% 22%, rgba(245,218,191,0.11) 0%, rgba(108,21,30,0.18) 46%, rgba(6,5,8,0.98) 84%)',
           }}
         />
       )}
 
-      {/* Top Cinema Header (15px left/right on web/tablet) */}
-      <header className="relative z-20 w-full px-2.5 sm:px-3 md:px-[15px] pt-2.5 pt-safe pb-1.5 flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-        <button
-          onClick={() => leaveRoom(room.id)}
-          className="glass w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 cursor-pointer shrink-0"
-          aria-label="Quitter"
-        >
-          <ChevronLeft className="w-5 h-5" />
-        </button>
+      {/* ZONE 1 — Clean Refined Top Bar */}
+      <header className="relative z-30 w-full px-3 sm:px-5 pt-safe">
+        <div className="h-14 flex items-center justify-between gap-2 sm:gap-3 border-b border-white/[0.07]">
+          {/* Left: Back + Title & concise unboxed metadata */}
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => leaveRoom(room.id)}
+              className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+              aria-label="Quitter la salle"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 min-w-0">
-            <h1 className="font-display font-bold text-sm sm:text-base truncate text-white">
-              {room.title}
-              {isSeriesRoom ? ` · S${currentSeasonNum}E${currentEpisodeNum}` : ''}
-            </h1>
-            {isSeriesRoom && (
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <h1 className="font-display font-bold text-sm sm:text-[15px] tracking-tight truncate text-white">
+                  {room.title}
+                </h1>
+                {isSeriesRoom && (
+                  <button
+                    type="button"
+                    onClick={() => setEpisodePanelOpen(true)}
+                    className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#6C151E]/85 hover:bg-[#6C151E] border border-[#F5DABF]/30 text-[11px] font-bold text-[#F5DABF] transition-colors cursor-pointer whitespace-nowrap"
+                    title="Changer de saison ou d’épisode"
+                  >
+                    <ListVideo className="w-3 h-3 shrink-0" />
+                    <span>S{currentSeasonNum}E{currentEpisodeNum}</span>
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-white/60 truncate tabular-nums">
+                {room.category}
+                <span aria-hidden="true" className="mx-1.5 text-white/30">·</span>
+                {room.visibility === 'private' ? t.common.private : t.common.public}
+                <span aria-hidden="true" className="mx-1.5 text-white/30">·</span>
+                {seated.length}/{room.capacity} {t.common.seats}
+              </p>
+            </div>
+          </div>
+
+          {/* Right: Focused primary controls + clean overflow menu on mobile */}
+          <div className="flex items-center gap-1.5 shrink-0 relative">
+            {/* Desktop secondary actions */}
+            <div className="hidden lg:flex items-center gap-1.5">
+              {actualIsHost && (
+                <button
+                  type="button"
+                  onClick={() => setSimulateViewer((v) => !v)}
+                  className={`h-8 px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    simulateViewer
+                      ? 'bg-white/12 text-white hover:bg-white/20'
+                      : 'bg-[#6C151E]/75 text-[#F5DABF] border border-[#F5DABF]/25'
+                  }`}
+                  title="Basculer entre la vue Hôte et la vue Spectateur"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{simulateViewer ? t.cinema.simulateHost : t.cinema.simulateViewer}</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => setEpisodePanelOpen(true)}
-                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#6C151E]/80 hover:bg-[#6C151E] border border-[#F5DABF]/40 text-[11px] font-bold text-[#F5DABF] transition-colors cursor-pointer whitespace-nowrap"
-                title="Changer de saison ou d’épisode"
+                onClick={() => isOwner && setCapacityOpen(true)}
+                className={`h-8 px-2.5 rounded-full bg-white/[0.08] border border-white/10 inline-flex items-center gap-1 text-[11px] font-semibold tabular-nums ${
+                  seatsLeft <= 2 ? 'text-amber-300 border-amber-300/35' : 'text-white/85'
+                } ${isOwner ? 'cursor-pointer hover:bg-white/15' : 'cursor-default'}`}
+                title="Gérer le nombre de fauteuils"
               >
-                <ListVideo className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">S{currentSeasonNum}E{currentEpisodeNum} · Épisodes</span>
-                <span className="sm:hidden">Ép.</span>
+                {room.visibility === 'private' && <Lock className="w-3 h-3" />}
+                <Users className="w-3.5 h-3.5" />
+                <span>{seated.length}/{room.capacity}</span>
+                {isOwner && <Plus className="w-3 h-3" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSocialModalTab('queue')}
+                className="h-8 px-3 rounded-full bg-white/[0.08] hover:bg-white/15 border border-white/10 inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/90 cursor-pointer transition-colors"
+                title="File d’attente & Vote du prochain titre / Quiz Ciné"
+              >
+                <ListPlus className="w-3.5 h-3.5 text-[#F5DABF]" />
+                <span>Vote &amp; Quiz</span>
+              </button>
+            </div>
+
+            {/* Invite button */}
+            <button
+              type="button"
+              onClick={() => setInviteOpen(true)}
+              className="h-9 px-2.5 sm:px-3 rounded-full bg-white/[0.1] hover:bg-white/[0.18] border border-white/15 inline-flex items-center gap-1.5 text-xs font-semibold text-white cursor-pointer shrink-0 transition-colors"
+              title="Inviter des amis dans la salle"
+            >
+              <UserPlus className="w-3.5 h-3.5 text-[#F5DABF]" />
+              <span className="hidden sm:inline">Inviter</span>
+            </button>
+
+            {/* Copy room code */}
+            <button
+              type="button"
+              onClick={handleCopyInvite}
+              title={`Copier le code ${room.code}`}
+              aria-label={`Copier le code ${room.code}`}
+              className="h-9 px-2.5 sm:px-3 rounded-full bg-[#6C151E]/80 hover:bg-[#6C151E] border border-[#F5DABF]/30 inline-flex items-center justify-center gap-1.5 text-xs font-bold text-[#F5DABF] cursor-pointer shrink-0 transition-colors"
+            >
+              <span className="font-mono tracking-wider hidden sm:inline">{room.code}</span>
+              {copied ? (
+                <Check className="w-3.5 h-3.5 text-emerald-300" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            {/* Private join requests badge */}
+            {actualIsHost && room.visibility === 'private' && roomRequests.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setRequestsOpen(true)}
+                className="relative w-9 h-9 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 flex items-center justify-center cursor-pointer shrink-0"
+                aria-label={t.cinema.requestsTitle}
+              >
+                <Shield className="w-4 h-4" />
+                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#6C151E] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  {roomRequests.length}
+                </span>
               </button>
             )}
-          </div>
-          <p className="text-[11px] text-white/70 truncate">
-            {room.category} · {room.visibility === 'private' ? t.common.private : t.common.public}
-          </p>
-        </div>
 
-        {/* Host / Viewer Role Preview Switch */}
-        {actualIsHost && (
-          <button
-            onClick={() => setSimulateViewer((v) => !v)}
-            className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
-              simulateViewer ? 'bg-white/15 text-white' : 'bg-[#6C151E]/75 text-white'
-            }`}
-            title="Basculer entre la vue Hôte et la vue Spectateur"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span>{simulateViewer ? t.cinema.simulateHost : t.cinema.simulateViewer}</span>
-          </button>
-        )}
+            {/* Overflow Menu (keeps mobile & tablet headers super clean) */}
+            <button
+              type="button"
+              onClick={() => setRoomMenuOpen((v) => !v)}
+              className={`w-9 h-9 rounded-full flex items-center justify-center border cursor-pointer shrink-0 transition-colors ${
+                roomMenuOpen
+                  ? 'bg-white text-[#1C1410] border-white'
+                  : 'bg-white/[0.08] hover:bg-white/[0.16] border-white/10 text-white'
+              }`}
+              aria-label="Plus d’actions de la salle"
+              aria-expanded={roomMenuOpen}
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
 
-        {/* Seat capacity gauge */}
-        <button
-          onClick={() => isOwner && setCapacityOpen(true)}
-          className={`glass px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-full inline-flex items-center gap-1 sm:gap-1.5 text-xs font-bold shrink-0 tabular-nums ${
-            seatsLeft <= 2 ? 'bg-[#E0745E]/40' : ''
-          } ${isOwner ? 'cursor-pointer hover:bg-white/15' : 'cursor-default'}`}
-        >
-          {room.visibility === 'private' && <Lock className="w-3 h-3" />}
-          <Users className="w-3.5 h-3.5" />
-          <span>
-            {seated.length}/{room.capacity}
-          </span>
-          {isOwner && <Plus className="w-3.5 h-3.5 text-white" />}
-        </button>
+            {roomMenuOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Fermer le menu"
+                  onClick={() => setRoomMenuOpen(false)}
+                  className="fixed inset-0 z-40 cursor-default"
+                />
+                <div className="absolute right-0 top-11 w-56 z-50 rounded-2xl bg-[#151116]/95 backdrop-blur-xl border border-white/15 shadow-[0_18px_50px_rgba(0,0,0,0.72)] p-1.5 space-y-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoomMenuOpen(false);
+                      setSocialModalTab('queue');
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-left text-white cursor-pointer"
+                  >
+                    <ListPlus className="w-4 h-4 text-[#F5DABF]" />
+                    <span>Vote &amp; Quiz Ciné</span>
+                  </button>
 
-        {/* Invite friends to room */}
-        <button
-          onClick={() => setInviteOpen(true)}
-          className="glass px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-full inline-flex items-center gap-1.5 text-xs font-bold hover:bg-white/15 cursor-pointer shrink-0"
-          title="Inviter des amis dans la salle"
-        >
-          <UserPlus className="w-3.5 h-3.5 text-[#F5DABF]" />
-          <span className="hidden sm:inline">Inviter</span>
-        </button>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoomMenuOpen(false);
+                        setCapacityOpen(true);
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-left text-white cursor-pointer"
+                    >
+                      <Users className="w-4 h-4 text-[#F5DABF]" />
+                      <span>Fauteuils ({seated.length}/{room.capacity})</span>
+                    </button>
+                  )}
 
-        {/* Join requests (private rooms) */}
-        {actualIsHost && room.visibility === 'private' && (
-          <button
-            onClick={() => setRequestsOpen(true)}
-            className="relative glass w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 cursor-pointer shrink-0"
-            aria-label={t.cinema.requestsTitle}
-            title={t.cinema.requestsTitle}
-          >
-            <Shield className="w-4 h-4" />
-            {roomRequests.length > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#6C151E] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                {roomRequests.length}
-              </span>
+                  {actualIsHost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoomMenuOpen(false);
+                        setSimulateViewer((v) => !v);
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-left text-white cursor-pointer"
+                    >
+                      <Eye className="w-4 h-4 text-[#F5DABF]" />
+                      <span>{simulateViewer ? t.cinema.simulateHost : t.cinema.simulateViewer}</span>
+                    </button>
+                  )}
+
+                  {actualIsHost && room.visibility === 'private' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoomMenuOpen(false);
+                        setRequestsOpen(true);
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center justify-between text-left text-white cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <Shield className="w-4 h-4 text-[#F5DABF]" />
+                        <span>Demandes d’entrée</span>
+                      </span>
+                      {roomRequests.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#6C151E] text-[10px] font-bold">
+                          {roomRequests.length}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoomMenuOpen(false);
+                      setHelpOpen(true);
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-left text-white/85 cursor-pointer"
+                  >
+                    <HelpCircle className="w-4 h-4 text-white/70" />
+                    <span>{t.cinema.coachTitle}</span>
+                  </button>
+
+                  {!isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoomMenuOpen(false);
+                        setReportOpen(true);
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-left text-white/85 cursor-pointer"
+                    >
+                      <Flag className="w-4 h-4 text-white/70" />
+                      <span>{t.cinema.reportTitle}</span>
+                    </button>
+                  )}
+
+                  {(isController || isAdmin) && (
+                    <>
+                      <div className="my-1 border-t border-white/10" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRoomMenuOpen(false);
+                          endRoom(room.id);
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl hover:bg-rose-500/20 flex items-center gap-2.5 text-left text-rose-300 font-semibold cursor-pointer"
+                      >
+                        <Power className="w-4 h-4" />
+                        <span>Terminer la séance</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </>
             )}
-          </button>
-        )}
-
-        {/* Room Code & Copy */}
-        <button
-          onClick={handleCopyInvite}
-          title={`Copier le code ${room.code}`}
-          aria-label={`Copier le code ${room.code}`}
-          className="glass-tinted w-9 h-9 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer hover:brightness-110 shrink-0"
-        >
-          <KeyRound className="w-3.5 h-3.5 text-white hidden sm:inline" />
-          <span className="font-mono tracking-wider hidden sm:inline">{room.code}</span>
-          {copied ? (
-            <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#5BC98A] sm:text-white" />
-          ) : (
-            <Share2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-          )}
-        </button>
-
-        {/* End room (host or admin) */}
-        {(isController || isAdmin) && (
-          <button
-            onClick={() => endRoom(room.id)}
-            className="w-9 h-9 rounded-full bg-[#E0745E]/35 hover:bg-[#E0745E]/60 border border-[#E0745E]/50 flex items-center justify-center cursor-pointer shrink-0"
-            title="Terminer la séance"
-          >
-            <Power className="w-4 h-4" />
-          </button>
-        )}
-
-        {/* Report (viewer) */}
-        {!isOwner && (
-          <button
-            onClick={() => setReportOpen(true)}
-            className="glass w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 cursor-pointer shrink-0"
-            title={t.cinema.reportTitle}
-          >
-            <Flag className="w-4 h-4" />
-          </button>
-        )}
-
-        {/* Vote Queue & Quiz Ciné */}
-        <button
-          type="button"
-          onClick={() => setSocialModalTab('queue')}
-          className="glass px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-full inline-flex items-center gap-1.5 text-xs font-bold hover:bg-white/15 cursor-pointer shrink-0"
-          title="File d’attente & Vote du prochain titre / Quiz Ciné"
-        >
-          <ListPlus className="w-3.5 h-3.5 text-[#F5DABF]" />
-          <span className="hidden lg:inline">Vote & Quiz</span>
-        </button>
-
-        {/* Help Guide */}
-        <button
-          onClick={() => setHelpOpen(true)}
-          className="glass w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 cursor-pointer shrink-0"
-          title={t.cinema.coachTitle}
-        >
-          <HelpCircle className="w-4 h-4" />
-        </button>
+          </div>
+        </div>
       </header>
 
-      {/* Main Theater Hall Stage: Ceiling Spotlights + Red Side Wall LEDs + White-Framed Screen + Curved Red Seats */}
-      <main className="relative z-10 flex-1 min-h-0 w-full px-2.5 sm:px-3 md:px-[15px] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] md:pb-2.5 flex flex-col justify-between gap-2 overflow-y-auto md:overflow-hidden no-scrollbar">
-        {/* UPPER THEATER STAGE: Ceiling Lights & Side Red LED Walls framing the Bright Screen */}
-        <div className="relative flex flex-col items-center shrink-0">
-          {/* Acoustic Ceiling Spotlight Canopy */}
-          {!isFullscreen && (
-            <div className="hidden sm:flex flex-col items-center gap-1.5 mb-1.5 opacity-85 pointer-events-none select-none">
-              <div className="flex items-center gap-6 lg:gap-10">
-                {Array.from({ length: 11 }, (_, i) => (
-                  <span
-                    key={`c1-${i}`}
-                    className="w-1.5 h-1.5 rounded-full bg-[#F5DABF] shadow-[0_0_10px_2px_rgba(245,218,191,0.85)]"
-                  />
-                ))}
-              </div>
-              <div className="flex items-center gap-5 lg:gap-8 opacity-75">
-                {Array.from({ length: 9 }, (_, i) => (
-                  <span
-                    key={`c2-${i}`}
-                    className="w-1 h-1 rounded-full bg-[#F5DABF] shadow-[0_0_8px_1px_rgba(245,218,191,0.7)]"
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Side Walls + Center Illuminated White Cinema Screen */}
-          <div className="w-full flex items-stretch justify-center gap-3 md:gap-5">
-            {/* Left Theater Wall with Horizontal Red LED Strips */}
+      {/* Main Spatial Cinema Layout */}
+      <main className="relative z-10 flex-1 min-h-0 w-full flex flex-col justify-between gap-2 sm:gap-3 px-0 sm:px-4 md:px-6 pt-2 sm:pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] md:pb-3 overflow-y-auto md:overflow-hidden no-scrollbar">
+        {/* ZONE 2 — Sleek Cinema Screen Stage */}
+        <section className={isFullscreen ? 'w-full h-full' : 'w-full max-w-[920px] xl:max-w-[1040px] mx-auto shrink-0'}>
+          <div className="relative w-full">
+            {/* Soft Backlight Halo behind screen */}
             {!isFullscreen && (
               <div
                 aria-hidden="true"
-                className="hidden md:flex flex-1 max-w-[240px] flex-col justify-between py-4 pr-1 pointer-events-none opacity-90"
-                style={{ transform: 'perspective(520px) rotateY(32deg)', transformOrigin: 'right center' }}
-              >
-                {[0, 1, 2, 3, 4].map((line) => (
-                  <div
-                    key={`l-${line}`}
-                    className="h-[2.5px] w-full rounded-full bg-gradient-to-r from-[#E62E2D] via-[#B91C1C] to-transparent shadow-[0_0_14px_rgba(230,46,45,0.85)]"
-                  />
-                ))}
-              </div>
+                className={`hidden sm:block pointer-events-none absolute -inset-x-8 -inset-y-4 rounded-[36px] blur-3xl transition-opacity duration-700 ${
+                  isPlaying ? 'opacity-55' : 'opacity-30'
+                }`}
+                style={{
+                  background:
+                    'radial-gradient(ellipse at center, rgba(245,218,191,0.32) 0%, rgba(108,21,30,0.22) 55%, transparent 80%)',
+                }}
+              />
             )}
 
-            {/* White-Framed Cinema Screen (Movie/Series projected & host-controlled) */}
-            <div className={isFullscreen ? 'w-full h-full' : 'w-full max-w-[740px] lg:max-w-[800px] shrink-0'}>
+            {/* Screen Container */}
+            <div
+              ref={screenBoxRef}
+              className={`flex flex-col ${
+                nativeFullscreen
+                  ? 'w-full h-full bg-black p-0 rounded-none'
+                  : fallbackFullscreen
+                    ? 'fixed inset-0 z-[100] bg-black p-0 rounded-none w-screen h-screen'
+                    : 'relative sm:rounded-[18px] overflow-hidden bg-[#0D0A0E] ring-1 ring-white/15 shadow-[0_24px_65px_rgba(0,0,0,0.72)]'
+              }`}
+            >
               <div
-                ref={screenBoxRef}
-                className={`flex flex-col ${
-                  nativeFullscreen
-                    ? 'w-full h-full bg-black p-0 rounded-none'
-                    : fallbackFullscreen
-                      ? 'fixed inset-0 z-[100] bg-black p-0 rounded-none w-screen h-screen'
-                      : `relative rounded-[10px] sm:rounded-[14px] p-[3px] sm:p-[4px] bg-gradient-to-b from-[#FFFDF7] via-[#FFF6E0] to-[#F5E6C8] ${
-                          isPlaying
-                            ? 'shadow-[0_0_95px_rgba(255,246,220,0.34),0_0_28px_rgba(255,248,232,0.48)]'
-                            : 'shadow-[0_0_65px_rgba(255,244,214,0.20),0_0_20px_rgba(255,248,232,0.32)]'
-                        }`
+                className={`relative overflow-hidden bg-black flex flex-col ${
+                  isFullscreen ? 'flex-1 min-h-0 h-full w-full' : ''
                 }`}
               >
-                <div
-                  className={`relative overflow-hidden bg-[#120F0E] flex flex-col ${
-                    isFullscreen ? 'flex-1 min-h-0 h-full w-full rounded-none bg-black' : 'rounded-[8px] sm:rounded-[10px]'
-                  }`}
-                >
                   {/* Ending Countdown Banner */}
                   {endingLeft !== null && (
                     <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 glass rounded-2xl px-4 py-2 flex items-center gap-3 bg-black/80">
@@ -1899,7 +1984,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                     className={`relative w-full flex items-center justify-center ${
                       isFullscreen
                         ? 'flex-1 min-h-0 h-full bg-black'
-                        : 'aspect-video md:aspect-[16/8.6] max-h-[38vh] md:max-h-[33vh] lg:max-h-[37vh] bg-[#FAF3E0]'
+                        : 'aspect-video md:aspect-[16/8.2] max-h-[42vh] md:max-h-[40vh] lg:max-h-[44vh] bg-black'
                     }`}
                   >
                     {room.source_type === 'embed_url' ? (
@@ -1928,7 +2013,6 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                       <video
                         ref={videoRef}
                         key={effectiveVideoUrl}
-                        poster={room.poster_url ?? undefined}
                         muted={videoMuted}
                         playsInline
                         preload="auto"
@@ -2019,7 +2103,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                   </div>
 
                   {/* Host-Controlled Screen Playback Bar + Live Multi-Source Switcher */}
-                  <div className="bg-[#090708]/95 border-t border-white/10 px-2.5 sm:px-4 py-2 flex flex-col gap-1.5 shrink-0">
+                  <div className="bg-[#0B090D]/95 backdrop-blur-xl border-t border-white/[0.08] px-3 sm:px-4 py-2 flex flex-col gap-1.5 shrink-0">
                     {!isExternalEmbed && (
                       <input
                         ref={scrubInputRef}
@@ -2029,14 +2113,14 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                         defaultValue={Math.min(playbackPosRef.current, Math.max(1, playbackDurRef.current))}
                         disabled={!isController}
                         onChange={handleScrub}
-                        className={`w-full accent-[#6C151E] h-2 sm:h-1.5 ${
-                          isController ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'
+                        className={`w-full accent-[#D94154] h-1.5 rounded-full ${
+                          isController ? 'cursor-pointer' : 'cursor-not-allowed opacity-65'
                         }`}
                       />
                     )}
 
-                    <div className="flex items-center justify-between gap-1.5 sm:gap-2 text-xs">
-                      <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1 sm:gap-2.5 min-w-0 shrink">
                         {!isExternalEmbed ? (
                           <>
                             <button
@@ -2044,7 +2128,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                                 retryAudioPlayback();
                                 handlePlayPause();
                               }}
-                              className={`w-9 h-9 sm:w-7 sm:h-7 rounded-full bg-[#6C151E] text-white flex items-center justify-center shrink-0 ${
+                              className={`w-9 h-9 sm:w-8 sm:h-8 rounded-full bg-[#6C151E] ring-1 ring-[#F5DABF]/35 text-white flex items-center justify-center shrink-0 ${
                                 isController ? 'hover:brightness-110 cursor-pointer' : 'opacity-45 cursor-not-allowed'
                               }`}
                               aria-label={isPlaying ? 'Pause' : 'Play'}
@@ -2058,7 +2142,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                             </button>
                             <button
                               onClick={() => handleSeekBy(-10)}
-                              className={`min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 p-1.5 sm:p-1 rounded-lg flex items-center justify-center ${
+                              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
                                 isController ? 'hover:bg-white/10 cursor-pointer' : 'opacity-40 cursor-not-allowed'
                               }`}
                               title={isController ? '-10s' : t.cinema.hostOnlyNote}
@@ -2067,7 +2151,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                             </button>
                             <button
                               onClick={() => handleSeekBy(10)}
-                              className={`min-w-[34px] min-h-[34px] sm:min-w-0 sm:min-h-0 p-1.5 sm:p-1 rounded-lg flex items-center justify-center ${
+                              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
                                 isController ? 'hover:bg-white/10 cursor-pointer' : 'opacity-40 cursor-not-allowed'
                               }`}
                               title={isController ? '+10s' : t.cinema.hostOnlyNote}
@@ -2076,7 +2160,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                             </button>
                             <span
                               ref={timeDisplayRef}
-                              className="font-mono text-[11px] text-white/75 tabular-nums hidden sm:inline"
+                              className="font-mono text-[11px] text-white/70 tabular-nums hidden sm:inline whitespace-nowrap"
                             >
                               {formatTime(playbackPosRef.current)} / {formatTime(playbackDurRef.current)}
                             </span>
@@ -2085,13 +2169,13 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#F5DABF] truncate">
                             <Server className="w-3.5 h-3.5 shrink-0" />
                             <span className="truncate">
-                              Source · {providerDisplayName}
+                              {providerDisplayName}
                             </span>
                           </span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+                      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 overflow-x-auto no-scrollbar max-w-[66%] sm:max-w-none">
                         <button
                           type="button"
                           onClick={() => {
@@ -2444,48 +2528,25 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                 </div>
               </div>
             </div>
+        </section>
 
-            {/* Right Theater Wall with Horizontal Red LED Strips */}
-            {!isFullscreen && (
-              <div
-                aria-hidden="true"
-                className="hidden md:flex flex-1 max-w-[240px] flex-col justify-between py-4 pl-1 pointer-events-none opacity-90"
-                style={{ transform: 'perspective(520px) rotateY(-32deg)', transformOrigin: 'left center' }}
-              >
-                {[0, 1, 2, 3, 4].map((line) => (
-                  <div
-                    key={`r-${line}`}
-                    className="h-[2.5px] w-full rounded-full bg-gradient-to-l from-[#E62E2D] via-[#B91C1C] to-transparent shadow-[0_0_14px_rgba(230,46,45,0.85)]"
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Subtle Illuminated Stage Apron under the Screen */}
-          {!isFullscreen && (
-            <div
-              aria-hidden="true"
-              className="w-[74%] max-w-[780px] h-3 mx-auto mt-1 rounded-t-[100%] bg-gradient-to-b from-[#FFF4D6]/14 via-[#6C151E]/18 to-transparent border-t border-white/10 pointer-events-none"
-            />
-          )}
-        </div>
-
-        {/* MIDDLE AMPHITHEATER: Unmounted during fullscreen so 3D WebGL & Sketchfab downloads never steal bandwidth/GPU */}
+        {/* ZONE 3 — Theater Seating & Social Area */}
         {!isFullscreen && (
-          <section className="flex-1 min-h-0 w-full flex flex-col items-center justify-center gap-1.5 py-0.5 overflow-hidden">
+          <section className="flex-1 min-h-[260px] h-[36vh] sm:h-[38vh] md:h-auto md:min-h-[210px] w-full max-w-[1040px] mx-auto px-2 sm:px-0 flex flex-col items-center justify-center gap-1.5 overflow-hidden">
             <div className="flex items-center justify-center gap-3 flex-wrap">
-              <span className="text-[11px] font-semibold text-white/75 tabular-nums">
+              <span className="text-[11px] font-medium text-white/60 tabular-nums">
                 {seatsLeft > 0
                   ? (seatsLeft === 1 ? t.cinema.freeSeatsOne : t.cinema.freeSeatsOther).replace('{n}', String(seatsLeft))
-                  : t.cinema.full}{' '}
-                · {room.capacity} {t.common.seats}
+                  : t.cinema.full}
+                <span aria-hidden="true" className="mx-1.5 text-white/25">·</span>
+                {room.capacity} {t.common.seats}
               </span>
               {actualIsHost && seated.length > 1 && (
                 <button
+                  type="button"
                   onClick={() => hostMuteAll(room.id, !othersMuted)}
                   className={`px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                    othersMuted ? 'bg-[#E0745E]/35 text-white' : 'bg-white/10 hover:bg-white/20'
+                    othersMuted ? 'bg-[#E0745E]/35 text-white' : 'bg-white/10 hover:bg-white/20 text-white/85'
                   }`}
                 >
                   {othersMuted ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
@@ -2514,11 +2575,11 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         )}
 
         {autoplayBlocked && !deafened && (
-          <div className="mx-auto mb-1 shrink-0">
+          <div className="mx-auto mb-1 shrink-0 px-3">
             <button
               type="button"
               onClick={retryAudioPlayback}
-              className="px-4 py-1.5 rounded-full bg-[#6C151E] text-[#F5DABF] text-xs font-bold border border-[#F5DABF]/45 flex items-center gap-2 cursor-pointer gold-glow"
+              className="px-4 py-2 rounded-full bg-[#6C151E] text-[#F5DABF] text-xs font-bold border border-[#F5DABF]/45 flex items-center gap-2 cursor-pointer gold-glow"
             >
               <Volume2 className="w-3.5 h-3.5" />
               <span>Activer le son vocal de la salle</span>
@@ -2526,85 +2587,93 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           </div>
         )}
 
-        {/* BOTTOM WELL-ORGANIZED THEATER DOCK (hidden during fullscreen to drop backdrop-filter GPU cost) */}
+        {/* Unified Bottom Control Dock */}
         {!isFullscreen && (
-        <footer className="shrink-0 w-full liquid-glass-dock rounded-[20px] sm:rounded-[22px] px-2.5 sm:px-4 py-2 flex flex-col lg:flex-row items-center justify-between gap-2 sm:gap-2.5">
-          {/* Reactions Bar */}
-          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar max-w-full py-0.5">
-            {REACTIONS.map((r) => {
-              const locked = !!r.minPlan && !hasPlan(profile?.plan, r.minPlan);
-              return (
-                <button
-                  key={r.type}
-                  onClick={() => spawnReaction(r.type, locked)}
-                  className={`relative shrink-0 rounded-full flex items-center justify-center transition-transform active:scale-125 hover:scale-110 cursor-pointer ${
-                    r.type === 'popcorn'
-                      ? 'w-10 h-10 bg-[#6C151E]/75 border border-[#F5DABF]/45'
-                      : 'w-9 h-9 bg-white/8 border border-white/12'
-                  } ${locked ? 'opacity-45' : ''}`}
-                  title={r.type}
-                >
-                  <Emoji3D name={r.type} size={r.type === 'popcorn' ? 26 : 22} />
-                  {locked && <Lock className="w-2.5 h-2.5 absolute bottom-0.5 right-0.5 text-white" />}
-                </button>
-              );
-            })}
-          </div>
+        <div className="px-2.5 sm:px-0 w-full max-w-[1040px] mx-auto shrink-0">
+          <footer className="w-full rounded-[22px] bg-[#120E13]/88 backdrop-blur-2xl border border-white/[0.12] shadow-[0_14px_40px_rgba(0,0,0,0.65)] px-2.5 sm:px-3.5 py-2 flex flex-col lg:flex-row items-center justify-between gap-2">
+            {/* Voice & Audio Group */}
+            <div className="flex items-center gap-1.5 sm:gap-2 w-full lg:w-auto justify-between sm:justify-center lg:justify-start">
+              <button
+                type="button"
+                onClick={() => {
+                  retryAudioPlayback();
+                  if (micLocked) {
+                    showToast(t.cinema.micLocked);
+                    return;
+                  }
+                  toggleMic(room.id);
+                }}
+                className={`px-3 sm:px-3.5 min-h-[42px] rounded-full flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  micEnabled
+                    ? 'bg-[#6C151E] text-white ring-1 ring-[#F5DABF]/40 gold-glow'
+                    : micLocked
+                      ? 'bg-[#E0745E]/30 text-[#E0745E] border border-[#E0745E]/30'
+                      : 'bg-white/[0.08] hover:bg-white/[0.15] text-white'
+                }`}
+              >
+                {micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                <span>{micLocked ? t.cinema.micLocked : t.cinema.mic}</span>
+              </button>
 
-          {/* Voice & Audio Controls ("Écoute-moi") */}
-          <div className="flex items-center gap-1.5 sm:gap-2 w-full lg:w-auto justify-between sm:justify-center lg:justify-end">
-            <button
-              onClick={() => {
-                retryAudioPlayback();
-                if (micLocked) {
-                  showToast(t.cinema.micLocked);
-                  return;
-                }
-                toggleMic(room.id);
-              }}
-              className={`px-3 sm:px-3.5 py-2 min-h-[40px] rounded-full flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                micEnabled
-                  ? 'bg-[#6C151E] text-white gold-glow'
-                  : micLocked
-                    ? 'bg-[#E0745E]/35 text-[#E0745E]'
-                    : 'glass-clear hover:bg-white/15'
-              }`}
-            >
-              {micEnabled ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-              <span>{micLocked ? t.cinema.micLocked : t.cinema.mic}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  retryAudioPlayback();
+                  setListenSheetOpen(true);
+                }}
+                className={`flex-1 sm:flex-none justify-center px-3.5 min-h-[42px] rounded-full flex items-center gap-1.5 text-left transition-all cursor-pointer min-w-0 ${
+                  audioMode !== 'none' && micEnabled
+                    ? 'bg-[#6C151E] text-white ring-1 ring-[#F5DABF]/35'
+                    : 'bg-white/[0.08] hover:bg-white/[0.15] text-white'
+                }`}
+              >
+                <Ear className="w-4 h-4 shrink-0" />
+                <span className="text-xs font-semibold truncate">
+                  {listenLabel} ▾
+                </span>
+              </button>
 
-            <button
-              onClick={() => {
-                retryAudioPlayback();
-                setListenSheetOpen(true);
-              }}
-              className={`flex-1 sm:flex-none justify-center px-3 sm:px-3.5 py-2 min-h-[40px] rounded-full flex items-center gap-1.5 sm:gap-2 text-left transition-all cursor-pointer min-w-0 ${
-                audioMode !== 'none' && micEnabled
-                  ? 'bg-[#6C151E] text-white gold-glow'
-                  : 'glass-clear hover:bg-white/15'
-              }`}
-            >
-              <Ear className="w-3.5 h-3.5 shrink-0" />
-              <span className="text-xs font-bold truncate">
-                {t.cinema.listenToMe} · {listenLabel} ▾
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  retryAudioPlayback();
+                  setDeafened((v) => !v);
+                }}
+                className={`px-3 sm:px-3.5 min-h-[42px] rounded-full flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  deafened
+                    ? 'bg-[#E0745E]/30 text-[#F5DABF] border border-[#E0745E]/40'
+                    : 'bg-white/[0.08] hover:bg-white/[0.15] text-white'
+                }`}
+              >
+                {deafened ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                <span className="hidden sm:inline">{deafened ? t.cinema.muted : t.cinema.sound}</span>
+              </button>
+            </div>
 
-            <button
-              onClick={() => {
-                retryAudioPlayback();
-                setDeafened((v) => !v);
-              }}
-              className={`px-3 sm:px-3.5 py-2 min-h-[40px] rounded-full flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                deafened ? 'bg-[#E0745E]/35 text-white' : 'glass-clear hover:bg-white/15'
-              }`}
-            >
-              {deafened ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{deafened ? t.cinema.muted : t.cinema.sound}</span>
-            </button>
-          </div>
-        </footer>
+            {/* Reactions Well */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full px-1 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06]">
+              {REACTIONS.map((r) => {
+                const locked = !!r.minPlan && !hasPlan(profile?.plan, r.minPlan);
+                return (
+                  <button
+                    key={r.type}
+                    type="button"
+                    onClick={() => spawnReaction(r.type, locked)}
+                    className={`relative shrink-0 rounded-full flex items-center justify-center transition-transform active:scale-125 hover:scale-110 cursor-pointer ${
+                      r.type === 'popcorn'
+                        ? 'w-10 h-10 bg-[#6C151E]/80 ring-1 ring-[#F5DABF]/40'
+                        : 'w-9 h-9 bg-white/[0.07] hover:bg-white/[0.15]'
+                    } ${locked ? 'opacity-45' : ''}`}
+                    title={r.type}
+                  >
+                    <Emoji3D name={r.type} size={r.type === 'popcorn' ? 24 : 21} />
+                    {locked && <Lock className="w-2.5 h-2.5 absolute bottom-0.5 right-0.5 text-white" />}
+                  </button>
+                );
+              })}
+            </div>
+          </footer>
+        </div>
         )}
       </main>
 

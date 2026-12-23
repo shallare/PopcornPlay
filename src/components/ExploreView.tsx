@@ -73,15 +73,15 @@ export function ExploreView({
   });
 
   return (
-    <div className="space-y-5 sm:space-y-6 pb-8">
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3.5 sm:gap-4">
-        <div>
+    <div className="w-full space-y-4 sm:space-y-6 pb-8 overflow-x-hidden">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 sm:gap-4">
+        <div className="min-w-0">
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">{t.explore.title}</h1>
           <p className="text-xs sm:text-sm text-white/75 mt-1">{t.explore.subtitle}</p>
         </div>
 
         {/* Search Pill */}
-        <div className="liquid-glass-card rounded-full px-4 py-2.5 flex items-center gap-3 w-full lg:w-[380px]">
+        <div className="liquid-glass-card rounded-full px-4 py-2.5 min-h-[44px] flex items-center gap-3 w-full lg:w-[380px]">
           <Search className="w-4 h-4 text-white/75 shrink-0" />
           <input
             type="text"
@@ -91,7 +91,7 @@ export function ExploreView({
               setSearchQuery(e.target.value);
             }}
             placeholder={t.explore.searchPlaceholder}
-            className="flex-1 bg-transparent text-sm text-white focus:outline-none placeholder:text-white/55"
+            className="flex-1 min-w-0 bg-transparent text-sm text-white focus:outline-none placeholder:text-white/55"
           />
           {searching && <Loader2 className="w-4 h-4 text-[#F5DABF] animate-spin shrink-0" />}
           {query && !searching && (
@@ -112,7 +112,7 @@ export function ExploreView({
       {/* Filter Bar: Tabs + Streaming Platforms + Genres */}
       <div className="liquid-glass-card rounded-[20px] sm:rounded-[22px] p-3.5 sm:p-4 space-y-3">
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3">
-          <div className="flex flex-nowrap overflow-x-auto no-scrollbar gap-2">
+          <div className="flex flex-nowrap overflow-x-auto no-scrollbar gap-2 pb-0.5">
             {(
               [
                 { id: 'all', label: t.explore.filterAll },
@@ -123,7 +123,7 @@ export function ExploreView({
               <button
                 key={f.id}
                 onClick={() => setTab(f.id)}
-                className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[38px] sm:min-h-0 px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   tab === f.id
                     ? 'bg-[#6C151E] text-white gold-glow ring-1 ring-[#F5DABF]/45'
                     : 'glass-clear text-white/85 hover:bg-white/15'
