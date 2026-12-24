@@ -13,17 +13,22 @@ export interface VideoJsPlayerProps {
   muted?: boolean;
   subtitleTracks?: VideoJsSubtitleTrack[];
   selectedSubtitleLang?: string;
-  /** True when the user controls playback (host/co-host); enables Video.js controls. */
+  /** True strictly when the current user is the room host controlling playback. */
   isController?: boolean;
+  /** Ref toggled true while applying remote host sync so Video.js events do not echo back. */
+  isRemoteSyncRef?: React.MutableRefObject<boolean>;
   /** Optional className for outer wrapper */
   className?: string;
   onVideoElement?: (el: HTMLVideoElement | null) => void;
   onLoadedMetadata?: (vid: HTMLVideoElement) => void;
-  onPlay?: () => void;
-  onPause?: () => void;
+  onPlay?: (currentTime: number) => void;
+  onPause?: (currentTime: number) => void;
+  onSeeked?: (currentTime: number) => void;
+  onRateChange?: (rate: number) => void;
   onTimeUpdate?: (currentTime: number, duration: number | undefined) => void;
   onEnded?: () => void;
   onTogglePlay?: () => void;
+  onViewerLocalAttempt?: () => void;
   onFatalError?: () => void;
 }
 
@@ -68,26 +73,37 @@ export const VideoJsPlayer: React.FC<VideoJsPlayerProps> = ({
   subtitleTracks = [],
   selectedSubtitleLang = 'off',
   isController = false,
+  isRemoteSyncRef,
   className = '',
   onVideoElement,
   onLoadedMetadata,
   onPlay,
   onPause,
+  onSeeked,
+  onRateChange,
   onTimeUpdate,
   onEnded,
   onTogglePlay,
+  onViewerLocalAttempt,
   onFatalError,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<VjsPlayer | null>(null);
+  const isControllerRef = useRef(isController);
+  isControllerRef.current = isController;
+  const remoteSyncPropRef = useRef(isRemoteSyncRef);
+  remoteSyncPropRef.current = isRemoteSyncRef;
   const callbacksRef = useRef({
     onVideoElement,
     onLoadedMetadata,
     onPlay,
     onPause,
+    onSeeked,
+    onRateChange,
     onTimeUpdate,
     onEnded,
     onTogglePlay,
+    onViewerLocalAttempt,
     onFatalError,
   });
 
@@ -96,9 +112,12 @@ export const VideoJsPlayer: React.FC<VideoJsPlayerProps> = ({
     onLoadedMetadata,
     onPlay,
     onPause,
+    onSeeked,
+    onRateChange,
     onTimeUpdate,
     onEnded,
     onTogglePlay,
+    onViewerLocalAttempt,
     onFatalError,
   };
 
@@ -137,11 +156,20 @@ export const VideoJsPlayer: React.FC<VideoJsPlayerProps> = ({
         pictureInPictureToggle: false,
         remainingTimeDisplay: { displayNegative: false },
       },
+      userActions: {
+        hotkeys: () => {
+          // Disable default hotkeys for non-hosts so viewers cannot pause or seek
+          return isControllerRef.current;
+        },
+        click: false,
+        doubleClick: true,
+      },
     });
 
     playerRef.current = player;
 
     const techEl = () => player.el()?.querySelector('video') as HTMLVideoElement | null;
+    const isRemote = () => Boolean(remoteSyncPropRef.current?.current);
 
     player.ready(() => {
       callbacksRef.current.onVideoElement?.(techEl());
@@ -156,11 +184,43 @@ export const VideoJsPlayer: React.FC<VideoJsPlayerProps> = ({
     });
 
     player.on('play', () => {
-      callbacksRef.current.onPlay?.();
+      if (isRemote()) return;
+      if (!isControllerRef.current) {
+        callbacksRef.current.onViewerLocalAttempt?.();
+        return;
+      }
+      const ct = player.currentTime() ?? 0;
+      callbacksRef.current.onPlay?.(Number.isFinite(ct) ? ct : 0);
     });
 
     player.on('pause', () => {
-      callbacksRef.current.onPause?.();
+      if (isRemote()) return;
+      if (!isControllerRef.current) {
+        callbacksRef.current.onViewerLocalAttempt?.();
+        return;
+      }
+      const ct = player.currentTime() ?? 0;
+      callbacksRef.current.onPause?.(Number.isFinite(ct) ? ct : 0);
+    });
+
+    player.on('seeked', () => {
+      if (isRemote()) return;
+      if (!isControllerRef.current) {
+        callbacksRef.current.onViewerLocalAttempt?.();
+        return;
+      }
+      const ct = player.currentTime() ?? 0;
+      callbacksRef.current.onSeeked?.(Number.isFinite(ct) ? ct : 0);
+    });
+
+    player.on('ratechange', () => {
+      if (isRemote()) return;
+      if (!isControllerRef.current) {
+        callbacksRef.current.onViewerLocalAttempt?.();
+        return;
+      }
+      const r = player.playbackRate() ?? 1;
+      callbacksRef.current.onRateChange?.(Number.isFinite(r) && r > 0 ? r : 1);
     });
 
     player.on('timeupdate', () => {
@@ -268,16 +328,32 @@ export const VideoJsPlayer: React.FC<VideoJsPlayerProps> = ({
     <div
       data-vjs-player
       onClick={(e) => {
-        // Clicking the video surface toggles play/pause for controller (ignore control bar clicks)
+        // Clicking the video surface toggles play/pause for host ONLY (ignore control bar clicks)
         const target = e.target as HTMLElement | null;
         if (target?.closest('.vjs-control-bar')) return;
         if (isController && target?.tagName.toLowerCase() === 'video') {
           callbacksRef.current.onTogglePlay?.();
         }
       }}
-      className={`w-full h-full bg-black relative ${className}`}
+      onContextMenu={(e) => {
+        // Prevent viewers from revealing native <video> controls via right-click
+        if (!isController) e.preventDefault();
+      }}
+      onKeyDownCapture={(e) => {
+        if (
+          !isController &&
+          [' ', 'Spacebar', 'k', 'K', 'ArrowLeft', 'ArrowRight', 'j', 'J', 'l', 'L'].includes(e.key)
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      className={`w-full h-full bg-black relative ${!isController ? 'select-none' : ''} ${className}`}
     >
-      <div ref={containerRef} className="w-full h-full" />
+      <div
+        ref={containerRef}
+        className={`w-full h-full ${!isController ? 'pointer-events-none' : ''}`}
+      />
     </div>
   );
 };

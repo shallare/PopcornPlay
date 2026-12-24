@@ -6,9 +6,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Lock,
+  Loader2,
   MoreHorizontal,
   Play,
   Power,
+  RefreshCw,
   Share2,
   SlidersHorizontal,
   Star,
@@ -685,6 +687,9 @@ export function FeedView({
     profile,
     isAdmin,
     rooms,
+    roomsLoading,
+    roomsError,
+    retryLoadRooms,
     catalog,
     watchlistIds,
     myListItems,
@@ -896,7 +901,24 @@ export function FeedView({
           </div>
 
           <div className="flex flex-col flex-1 min-h-0 overflow-x-hidden overflow-y-auto no-scrollbar space-y-2.5">
-            {liveRooms.length === 0 ? (
+            {roomsLoading && liveRooms.length === 0 ? (
+              <div className="py-5 flex items-center justify-center gap-2 text-xs text-white/65">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F5DABF]" />
+                <span>Chargement des salles…</span>
+              </div>
+            ) : roomsError && liveRooms.length === 0 ? (
+              <div className="py-4 px-2 text-center space-y-2">
+                <p className="text-xs text-[#F5DABF]/90">{roomsError}</p>
+                <button
+                  type="button"
+                  onClick={retryLoadRooms}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white cursor-pointer transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Réessayer</span>
+                </button>
+              </div>
+            ) : liveRooms.length === 0 ? (
               <p className="text-xs text-white/65 py-3 text-center w-full">{t.explore.noRooms}</p>
             ) : (
               liveRooms.map((room) => {
@@ -1244,7 +1266,27 @@ export function FeedView({
 
         {/* MOBILE-ONLY COMPACT STRIPS: Salles en cours + Continuer à regarder (placed cleanly below Hero) */}
         <div className="md:hidden space-y-2.5">
-          {liveRooms.length === 0 ? (
+          {roomsLoading && liveRooms.length === 0 ? (
+            <div className="liquid-glass-card rounded-[16px] px-3.5 py-2.5 flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F5DABF] shrink-0" />
+              <span className="font-display text-xs font-bold text-white shrink-0">
+                {t.feed.availableRooms}
+              </span>
+              <span className="text-[11px] text-white/60 truncate">· Chargement…</span>
+            </div>
+          ) : roomsError && liveRooms.length === 0 ? (
+            <div className="liquid-glass-card rounded-[16px] px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#F5DABF] truncate">{roomsError}</span>
+              <button
+                type="button"
+                onClick={retryLoadRooms}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 text-[11px] font-semibold text-white shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Réessayer</span>
+              </button>
+            </div>
+          ) : liveRooms.length === 0 ? (
             <div className="liquid-glass-card rounded-[16px] px-3.5 py-2.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="font-display text-xs font-bold text-white shrink-0">

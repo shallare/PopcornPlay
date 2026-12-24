@@ -5,6 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
+import { AccessToken } from 'livekit-server-sdk';
 import nodemailer from 'nodemailer';
 import { resolveAnimeEpisode, searchAnimeSama } from './animeSama.js';
 import {
@@ -504,86 +505,6 @@ async function fetchTmdbImdbId(mediaType: 'movie' | 'tv', id: number): Promise<s
     const ext = await tmdbFetch<{ imdb_id?: string | null }>(`/${mediaType}/${id}/external_ids`);
     return ext.imdb_id && /^tt\d+$/i.test(ext.imdb_id) ? ext.imdb_id : null;
   } catch {
-    return null;
-  }
-}
-
-async function resolveCinebyHls(
-  specId: string
-): Promise<{ url: string; qualities: { label: string; url: string }[] } | null> {
-  const cacheKey = `cineby_hls:${specId}`;
-  const hit = cache.get(cacheKey);
-  if (hit && hit.expiresAt > Date.now()) {
-    return hit.data as { url: string; qualities: { label: string; url: string }[] } | null;
-  }
-
-  try {
-    const resolveRes = await fetch('https://player.cineby.red/r2/api/resolve', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Origin: 'https://player.cineby.red',
-        Referer: `https://player.cineby.red/embed/${encodeURIComponent(specId)}`,
-      },
-      body: JSON.stringify({ type: 'r2', id: specId, index: 0 }),
-      signal: AbortSignal.timeout(4000),
-    });
-    if (!resolveRes.ok) {
-      cache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: null });
-      return null;
-    }
-    const data = (await resolveRes.json()) as {
-      ok?: boolean;
-      url?: string;
-      qualities?: { label?: string; height?: number; url?: string }[];
-    };
-    if (!data.ok || !data.url) {
-      cache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: null });
-      return null;
-    }
-
-    // Verify HLS playlist and first media segment are reachable (prevents broken/frozen streams)
-    const checkRes = await fetch(data.url, { signal: AbortSignal.timeout(3500) });
-    const body = checkRes.ok ? await checkRes.text() : '';
-    if (!checkRes.ok || !body.includes('#EXTM3U')) {
-      cache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: null });
-      return null;
-    }
-
-    const firstSegmentLine = body
-      .split('\n')
-      .map((l) => l.trim())
-      .find((l) => l && !l.startsWith('#'));
-    if (firstSegmentLine) {
-      try {
-        const segUrl = new URL(firstSegmentLine, data.url).toString();
-        const segHead = await fetch(segUrl, { method: 'HEAD', signal: AbortSignal.timeout(2500) });
-        if (!segHead.ok) {
-          cache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: null });
-          return null;
-        }
-      } catch {
-        cache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: null });
-        return null;
-      }
-    }
-
-    const rawQualities = Array.isArray(data.qualities)
-      ? data.qualities
-          .filter((q): q is { label?: string; height?: number; url: string } => Boolean(q.url))
-          .map((q) => ({
-            label: q.label || (q.height ? `${q.height}p` : '1080p'),
-            url: q.url,
-          }))
-      : [];
-    const qualities =
-      rawQualities.length > 0 ? rawQualities : [{ label: '1080p', url: data.url }];
-
-    const result = { url: qualities[0].url, qualities };
-    cache.set(cacheKey, { expiresAt: Date.now() + 15 * 60_000, data: result });
-    return result;
-  } catch {
-    cache.set(cacheKey, { expiresAt: Date.now() + 3 * 60_000, data: null });
     return null;
   }
 }
@@ -2193,14 +2114,145 @@ export function createApiApp() {
 
   // Official Sketchfab GLB download proxy with bounded disk cache (requires server-side SKETCHFAB_API_TOKEN)
   const sfCacheDir = '/tmp/popcorn_sf_cache';
-  const sfMaxCacheBytes = 65 * 1024 * 1024;
+  const sfMaxCacheBytes = 95 * 1024 * 1024;
   const sfInflightDownloads = new Map<string, Promise<string | null>>();
+  let sfRateLimitedUntil = 0;
 
   const ensureSfCacheDir = () => {
     try {
       fs.mkdirSync(sfCacheDir, { recursive: true });
     } catch {
       // ignore mkdir errors
+    }
+  };
+
+  /**
+   * Convert removed glTF extension `KHR_materials_pbrSpecularGlossiness` into standard
+   * `pbrMetallicRoughness` so Three.js >= 0.150 GLTFLoader renders legacy Sketchfab GLBs cleanly.
+   */
+  const convertSpecGlossGlbBuffer = (input: Buffer): { buffer: Buffer; changed: boolean } => {
+    if (input.length < 28) return { buffer: input, changed: false };
+    if (input.readUInt32LE(0) !== 0x46546c67 || input.readUInt32LE(4) !== 2) {
+      return { buffer: input, changed: false };
+    }
+    const jsonChunkLen = input.readUInt32LE(12);
+    const jsonChunkType = input.readUInt32LE(16);
+    if (jsonChunkType !== 0x4e4f534a || 20 + jsonChunkLen > input.length) {
+      return { buffer: input, changed: false };
+    }
+    const rawJsonStr = input.subarray(20, 20 + jsonChunkLen).toString('utf8');
+    if (!rawJsonStr.includes('KHR_materials_pbrSpecularGlossiness')) {
+      return { buffer: input, changed: false };
+    }
+    try {
+      const json = JSON.parse(rawJsonStr) as {
+        extensionsRequired?: string[];
+        extensionsUsed?: string[];
+        materials?: Array<{
+          pbrMetallicRoughness?: Record<string, unknown>;
+          extensions?: Record<string, unknown>;
+        }>;
+      };
+      if (Array.isArray(json.materials)) {
+        for (const mat of json.materials) {
+          const sg = mat.extensions?.KHR_materials_pbrSpecularGlossiness as
+            | {
+                diffuseFactor?: number[];
+                diffuseTexture?: Record<string, unknown>;
+                glossinessFactor?: number;
+                specularFactor?: number[];
+              }
+            | undefined;
+          if (!sg) continue;
+          const pbr: Record<string, unknown> = mat.pbrMetallicRoughness
+            ? { ...mat.pbrMetallicRoughness }
+            : {};
+          if (Array.isArray(sg.diffuseFactor) && pbr.baseColorFactor === undefined) {
+            pbr.baseColorFactor = sg.diffuseFactor;
+          }
+          if (sg.diffuseTexture && pbr.baseColorTexture === undefined) {
+            pbr.baseColorTexture = sg.diffuseTexture;
+          }
+          if (pbr.metallicFactor === undefined) {
+            const spec = Array.isArray(sg.specularFactor) ? sg.specularFactor : null;
+            const maxSpec = spec ? Math.max(spec[0] ?? 0, spec[1] ?? 0, spec[2] ?? 0) : 0.1;
+            pbr.metallicFactor = maxSpec > 0.45 ? 0.55 : 0.08;
+          }
+          if (pbr.roughnessFactor === undefined) {
+            const gloss = typeof sg.glossinessFactor === 'number' ? sg.glossinessFactor : 0.45;
+            pbr.roughnessFactor = Math.max(0.12, Math.min(0.95, 1 - gloss));
+          }
+          mat.pbrMetallicRoughness = pbr;
+          if (mat.extensions) {
+            delete mat.extensions.KHR_materials_pbrSpecularGlossiness;
+            if (Object.keys(mat.extensions).length === 0) {
+              delete mat.extensions;
+            }
+          }
+        }
+      }
+      if (Array.isArray(json.extensionsRequired)) {
+        json.extensionsRequired = json.extensionsRequired.filter(
+          (e) => e !== 'KHR_materials_pbrSpecularGlossiness'
+        );
+        if (json.extensionsRequired.length === 0) delete json.extensionsRequired;
+      }
+      if (Array.isArray(json.extensionsUsed)) {
+        json.extensionsUsed = json.extensionsUsed.filter(
+          (e) => e !== 'KHR_materials_pbrSpecularGlossiness'
+        );
+        if (json.extensionsUsed.length === 0) delete json.extensionsUsed;
+      }
+
+      const nextJsonRaw = Buffer.from(JSON.stringify(json), 'utf8');
+      const padLen = (4 - (nextJsonRaw.length % 4)) % 4;
+      const nextJsonBuf =
+        padLen > 0 ? Buffer.concat([nextJsonRaw, Buffer.alloc(padLen, 0x20)]) : nextJsonRaw;
+      const tail = input.subarray(20 + jsonChunkLen);
+      const totalLen = 12 + 8 + nextJsonBuf.length + tail.length;
+      const header = Buffer.alloc(20);
+      header.writeUInt32LE(0x46546c67, 0);
+      header.writeUInt32LE(2, 4);
+      header.writeUInt32LE(totalLen, 8);
+      header.writeUInt32LE(nextJsonBuf.length, 12);
+      header.writeUInt32LE(0x4e4f534a, 16);
+      return { buffer: Buffer.concat([header, nextJsonBuf, tail]), changed: true };
+    } catch {
+      return { buffer: input, changed: false };
+    }
+  };
+
+  const ensureNormalizedGlbFile = (filePath: string) => {
+    try {
+      const stat = fs.statSync(filePath);
+      if (stat.size <= 1024 || stat.size > sfMaxCacheBytes) return;
+      const fd = fs.openSync(filePath, 'r');
+      let needsPatch = false;
+      try {
+        const hdr = Buffer.alloc(20);
+        if (fs.readSync(fd, hdr, 0, 20, 0) === 20 && hdr.readUInt32LE(0) === 0x46546c67) {
+          const jsonLen = hdr.readUInt32LE(12);
+          const jsonType = hdr.readUInt32LE(16);
+          if (jsonType === 0x4e4f534a && jsonLen > 0 && jsonLen < 16 * 1024 * 1024) {
+            const jsonBuf = Buffer.alloc(jsonLen);
+            if (fs.readSync(fd, jsonBuf, 0, jsonLen, 20) === jsonLen) {
+              needsPatch = jsonBuf.toString('utf8').includes('KHR_materials_pbrSpecularGlossiness');
+            }
+          }
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (!needsPatch) return;
+      const fullBuf = fs.readFileSync(filePath);
+      const { buffer, changed } = convertSpecGlossGlbBuffer(fullBuf);
+      if (changed) {
+        const tmpPath = `${filePath}.${process.pid}.${Date.now()}.compat.tmp`;
+        fs.writeFileSync(tmpPath, buffer);
+        fs.renameSync(tmpPath, filePath);
+      }
+    } catch {
+      // Leave original file untouched if normalization fails
     }
   };
 
@@ -2224,6 +2276,7 @@ export function createApiApp() {
     ensureSfCacheDir();
     const cachedFile = path.join(sfCacheDir, `${uid}.glb`);
     const serveCachedFile = (filePath: string) => {
+      ensureNormalizedGlbFile(filePath);
       const stat = fs.statSync(filePath);
       res.setHeader('Content-Type', 'model/gltf-binary');
       res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
@@ -2258,15 +2311,42 @@ export function createApiApp() {
       if (cached && cached.expiresAt > Date.now() && typeof cached.data === 'string') {
         glbUrl = cached.data;
       } else {
-        const metaRes = await fetch(`https://api.sketchfab.com/v3/models/${uid}/download`, {
-          headers: { Authorization: `Token ${token}`, Accept: 'application/json' },
-          signal: AbortSignal.timeout(12000),
-        });
-        if (!metaRes.ok) {
-          res.status(metaRes.status === 401 ? 503 : metaRes.status).json({
+        const now = Date.now();
+        if (sfRateLimitedUntil > now) {
+          const waitSec = Math.max(1, Math.min(30, Math.ceil((sfRateLimitedUntil - now) / 1000)));
+          res.setHeader('Retry-After', String(waitSec));
+          res.status(429).json({
             ok: false,
-            needsToken: metaRes.status === 401,
-            error: `Sketchfab download API returned ${metaRes.status}`,
+            needsToken: false,
+            retryAfter: waitSec,
+            error: 'Sketchfab API rate limit active, retry shortly',
+          });
+          return;
+        }
+
+        let metaRes: Response | null = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          metaRes = await fetch(`https://api.sketchfab.com/v3/models/${uid}/download`, {
+            headers: { Authorization: `Token ${token}`, Accept: 'application/json' },
+            signal: AbortSignal.timeout(12000),
+          });
+          if (metaRes.status !== 429) break;
+          const retryHeader = Number.parseInt(metaRes.headers.get('retry-after') || '0', 10);
+          if (attempt === 0 && (!retryHeader || retryHeader <= 3)) {
+            await new Promise((r) => setTimeout(r, Math.max(1000, (retryHeader || 1) * 1000)));
+            continue;
+          }
+          const cooldownSec = Math.max(3, Math.min(30, retryHeader || 6));
+          sfRateLimitedUntil = Date.now() + cooldownSec * 1000;
+          res.setHeader('Retry-After', String(cooldownSec));
+          break;
+        }
+        if (!metaRes || !metaRes.ok) {
+          const status = metaRes?.status || 502;
+          res.status(status === 401 ? 503 : status).json({
+            ok: false,
+            needsToken: status === 401,
+            error: `Sketchfab download API returned ${status}`,
           });
           return;
         }
@@ -2293,7 +2373,6 @@ export function createApiApp() {
 
       const contentLen = Number.parseInt(upstream.headers.get('content-length') || '0', 10);
       if (contentLen > 0 && contentLen <= sfMaxCacheBytes) {
-        // Tee stream: write atomically to cache while streaming directly to client
         const tmpFile = `${cachedFile}.${process.pid}.${Date.now()}.tmp`;
         let resolveDownload: (p: string | null) => void = () => {};
         const downloadPromise = new Promise<string | null>((resolve) => {
@@ -2305,10 +2384,6 @@ export function createApiApp() {
         let written = 0;
         let failed = false;
 
-        res.setHeader('Content-Type', 'model/gltf-binary');
-        res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
-        res.setHeader('Content-Length', String(contentLen));
-
         const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
         nodeStream.on('data', (chunk: Buffer) => {
           written += chunk.length;
@@ -2316,37 +2391,42 @@ export function createApiApp() {
             fileOut.write(chunk);
           }
         });
-        nodeStream.on('end', () => {
-          fileOut.end(() => {
-            if (!failed && written === contentLen) {
-              try {
-                fs.renameSync(tmpFile, cachedFile);
-                resolveDownload(cachedFile);
-              } catch {
-                try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
-                resolveDownload(null);
-              }
-            } else {
-              try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
-              resolveDownload(null);
-            }
-            sfInflightDownloads.delete(uid);
-          });
-        });
         nodeStream.on('error', () => {
           failed = true;
           fileOut.destroy();
           try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
           sfInflightDownloads.delete(uid);
           resolveDownload(null);
-          if (!res.headersSent) res.status(502).end();
-          else res.destroy();
         });
         fileOut.on('error', () => {
           failed = true;
           try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+          sfInflightDownloads.delete(uid);
+          resolveDownload(null);
         });
-        nodeStream.pipe(res);
+        await new Promise<void>((resolve) => {
+          nodeStream.on('end', () => {
+            fileOut.end(() => resolve());
+          });
+          nodeStream.on('error', () => resolve());
+        });
+
+        if (!failed && written === contentLen && fs.existsSync(tmpFile)) {
+          try {
+            fs.renameSync(tmpFile, cachedFile);
+            ensureNormalizedGlbFile(cachedFile);
+            sfInflightDownloads.delete(uid);
+            resolveDownload(cachedFile);
+            serveCachedFile(cachedFile);
+            return;
+          } catch {
+            try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+          }
+        }
+        try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+        sfInflightDownloads.delete(uid);
+        resolveDownload(null);
+        if (!res.headersSent) res.status(502).json({ ok: false, error: 'Incomplete Sketchfab GLB download' });
         return;
       }
 
@@ -2916,6 +2996,155 @@ export function createApiApp() {
       if (!res.headersSent) {
         res.status(502).json({ ok: false, error: 'Flux vidéo temporairement inaccessible.' });
       }
+    }
+  });
+
+  // Return WebRTC ICE servers (STUN + Cloudflare Realtime TURN or manual TURN relay for strict NAT/4G)
+  app.get('/api/voice/ice-servers', async (_req, res) => {
+    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+    ];
+    let hasTurn = false;
+
+    const cfTurnKeyId = (process.env.CLOUDFLARE_TURN_KEY_ID || '').trim();
+    const cfTurnApiToken = (process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
+    if (cfTurnKeyId && cfTurnApiToken && /^[A-Za-z0-9_-]{8,128}$/.test(cfTurnKeyId)) {
+      const cacheKey = `cf_turn:${cfTurnKeyId}`;
+      const hit = cache.get(cacheKey);
+      let cfServers: Array<{ urls: string | string[]; username?: string; credential?: string }> | null =
+        hit && hit.expiresAt > Date.now()
+          ? (hit.data as Array<{ urls: string | string[]; username?: string; credential?: string }> | null)
+          : null;
+
+      if (!cfServers) {
+        try {
+          const cfRes = await fetch(
+            `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(cfTurnKeyId)}/credentials/generate-ice-servers`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${cfTurnApiToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ ttl: 86400 }),
+              signal: AbortSignal.timeout(6000),
+            }
+          );
+          if (cfRes.ok) {
+            const data = (await cfRes.json()) as {
+              iceServers?:
+                | Array<{ urls: string | string[]; username?: string; credential?: string }>
+                | { urls: string | string[]; username?: string; credential?: string };
+            };
+            const list = Array.isArray(data.iceServers)
+              ? data.iceServers
+              : data.iceServers
+                ? [data.iceServers]
+                : [];
+            if (list.length > 0) {
+              cfServers = list;
+              cache.set(cacheKey, { expiresAt: Date.now() + 12 * 60 * 60_000, data: cfServers });
+            }
+          } else {
+            console.warn('[Cloudflare TURN] Credential request failed:', cfRes.status);
+          }
+        } catch (err) {
+          console.warn('[Cloudflare TURN] Credential fetch error:', err);
+        }
+      }
+
+      if (cfServers && cfServers.length > 0) {
+        iceServers.push(...cfServers);
+        hasTurn = true;
+      }
+    }
+
+    const turnUrlRaw = (process.env.TURN_URL || '').trim();
+    const turnUsername = (process.env.TURN_USERNAME || '').trim();
+    const turnCredential = (process.env.TURN_CREDENTIAL || '').trim();
+    if (turnUrlRaw) {
+      const urls = turnUrlRaw
+        .split(',')
+        .map((u) => u.trim())
+        .filter((u) => /^turns?:/i.test(u));
+      if (urls.length > 0) {
+        iceServers.push({
+          urls,
+          ...(turnUsername ? { username: turnUsername } : {}),
+          ...(turnCredential ? { credential: turnCredential } : {}),
+        });
+        hasTurn = true;
+      }
+    }
+
+    const livekitEnabled = Boolean(
+      (process.env.LIVEKIT_URL || '').trim() &&
+        (process.env.LIVEKIT_API_KEY || '').trim() &&
+        (process.env.LIVEKIT_API_SECRET || '').trim()
+    );
+    res.setHeader('Cache-Control', hasTurn ? 'no-store' : 'public, max-age=300');
+    res.json({
+      ok: true,
+      iceServers,
+      hasTurn: hasTurn || livekitEnabled,
+      cloudflareTurnEnabled: Boolean(cfTurnKeyId && cfTurnApiToken),
+      livekitEnabled,
+    });
+  });
+
+  // Mint short-lived LiveKit Cloud access tokens server-side (keeps LIVEKIT_API_SECRET off the client).
+  // When LiveKit env vars are absent, returns { enabled: false, mode: 'p2p' } so the client falls back cleanly.
+  app.post('/api/voice/livekit-token', async (req, res) => {
+    const livekitUrl = (process.env.LIVEKIT_URL || '').trim();
+    const apiKey = (process.env.LIVEKIT_API_KEY || '').trim();
+    const apiSecret = (process.env.LIVEKIT_API_SECRET || '').trim();
+
+    if (!livekitUrl || !apiKey || !apiSecret) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, enabled: false, mode: 'p2p' });
+      return;
+    }
+
+    const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim() : '';
+    const rawIdentity = typeof req.body?.identity === 'string' ? req.body.identity.trim() : '';
+    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
+
+    if (
+      !/^[A-Za-z0-9_-]{3,128}$/.test(rawRoomId) ||
+      !/^[A-Za-z0-9_.:-]{2,128}$/.test(rawIdentity)
+    ) {
+      res.status(400).json({ ok: false, error: 'Paramètres de salle ou d’identité invalides.' });
+      return;
+    }
+
+    try {
+      const token = new AccessToken(apiKey, apiSecret, {
+        identity: rawIdentity,
+        name: rawName || rawIdentity.slice(0, 24),
+        ttl: '2h',
+      });
+      token.addGrant({
+        roomJoin: true,
+        room: `pp_${rawRoomId}`,
+        canPublish: true,
+        canSubscribe: true,
+        canPublishData: true,
+      });
+      const jwt = await token.toJwt();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        enabled: true,
+        mode: 'livekit',
+        url: livekitUrl,
+        token: jwt,
+      });
+    } catch (err) {
+      console.error('[LiveKit] Failed to mint access token:', err);
+      res.status(500).json({ ok: false, enabled: false, error: 'Impossible de générer le jeton vocal LiveKit.' });
     }
   });
 

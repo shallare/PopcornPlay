@@ -89,6 +89,7 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
   const [capacity, setCapacity] = useState<number>(Math.max(2, Math.min(10, maxSeats)));
   const [customCode, setCustomCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [closingActive, setClosingActive] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -224,6 +225,7 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting || freeBlockedByActiveRoom) return;
+    setSubmitError(null);
     setSubmitting(true);
     let sourceType: SourceType = 'stream_url';
     let sourceProvider: SourceProvider = 'direct';
@@ -304,7 +306,17 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
 
       if (room) {
         openRoom(room.code);
+      } else {
+        setSubmitError(
+          'Impossible de créer la salle. Vérifiez que vous n’avez pas déjà une salle active.'
+        );
       }
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error && err.message
+          ? 'Erreur lors de la création de la salle. Réessayez.'
+          : 'Impossible de créer la salle pour le moment.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -860,6 +872,12 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
                   <span>Fermer la salle</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {submitError && (
+            <div className="rounded-2xl bg-[#E0745E]/18 border border-[#E0745E]/45 px-3.5 py-2.5 text-xs text-[#FCD5CE]">
+              {submitError}
             </div>
           )}
 

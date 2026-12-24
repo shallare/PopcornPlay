@@ -202,8 +202,22 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   // Reactions & Live WebSocket / Voice state
   const [bursts, setBursts] = useState<ReactionBurst[]>([]);
   const [speakingMap, setSpeakingMap] = useState<Record<string, boolean>>({});
+  const [wsOpenVersion, setWsOpenVersion] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
+  const notifyPeerJoinedRef = useRef<(peerUid: string) => void>(() => {});
   const isControllerRef = useRef(false);
+  const isRemoteSyncRef = useRef(false);
+  const remoteSyncTimerRef = useRef<number | null>(null);
+  const serverOffsetMsRef = useRef<number>(0);
+  const lastAppliedSeqRef = useRef<number>(0);
+  const lastAuthoritativePbRef = useRef<{
+    status: 'playing' | 'paused';
+    position: number;
+    duration?: number;
+    rate?: number;
+    updatedAt: number;
+  } | null>(null);
+  const lastFirestoreCmdAtRef = useRef<number>(0);
   const handleNextEpisodeRef = useRef<() => void>(() => {});
   const roomRef = useRef(room);
   roomRef.current = room;
@@ -217,7 +231,14 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   isPlayingRef.current = isPlaying;
   const lastIframeSyncBroadcastAtRef = useRef(0);
   const broadcastPlaybackRef = useRef<
-    (patch: { status?: 'playing' | 'paused'; position?: number; duration?: number }) => void
+    (patch: {
+      status?: 'playing' | 'paused';
+      position?: number;
+      duration?: number;
+      rate?: number;
+      forceSeek?: boolean;
+      skipFirestore?: boolean;
+    }) => void
   >(() => {});
   const handleWsSignalRef = useRef<
     (
@@ -243,10 +264,21 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   }, [toast]);
 
   const computeCompensatedPos = useCallback(
-    (pb: { status?: 'playing' | 'paused'; position?: number; duration?: number; updatedAt?: number }) => {
+    (
+      pb: {
+        status?: 'playing' | 'paused';
+        position?: number;
+        duration?: number;
+        rate?: number;
+        updatedAt?: number;
+      },
+      useServerClock = true
+    ) => {
       if (typeof pb.position !== 'number') return undefined;
       if (pb.status === 'playing' && typeof pb.updatedAt === 'number' && pb.updatedAt > 0) {
-        const elapsed = Math.max(0, Math.min(10_800, (Date.now() - pb.updatedAt) / 1000));
+        const now = Date.now() + (useServerClock ? serverOffsetMsRef.current : 0);
+        const rate = typeof pb.rate === 'number' && Number.isFinite(pb.rate) && pb.rate > 0 ? pb.rate : 1;
+        const elapsed = Math.max(0, Math.min(10_800, (now - pb.updatedAt) / 1000)) * rate;
         const raw = pb.position + elapsed;
         return typeof pb.duration === 'number' && pb.duration > 0 ? Math.min(pb.duration, raw) : raw;
       }
@@ -257,26 +289,71 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
 
   const applyRemotePlayback = useCallback(
     (
-      pb: { status?: 'playing' | 'paused'; position?: number; duration?: number; updatedAt?: number },
-      opts?: { forceSeek?: boolean }
+      pb: {
+        status?: 'playing' | 'paused';
+        position?: number;
+        duration?: number;
+        rate?: number;
+        updatedAt?: number;
+      },
+      opts?: { forceSeek?: boolean; useServerClock?: boolean }
     ) => {
       if (!pb) return;
       const forceSeek = Boolean(opts?.forceSeek);
+      const useServerClock = opts?.useServerClock !== false;
       const nextDur = typeof pb.duration === 'number' && pb.duration > 0 ? pb.duration : undefined;
-      const targetPos = computeCompensatedPos(pb);
+      const nextRate = typeof pb.rate === 'number' && Number.isFinite(pb.rate) && pb.rate > 0 ? pb.rate : 1;
+      const targetPos = computeCompensatedPos(pb, useServerClock);
+
+      if (pb.status === 'playing' || pb.status === 'paused') {
+        lastAuthoritativePbRef.current = {
+          status: pb.status,
+          position: typeof pb.position === 'number' ? pb.position : playbackPosRef.current,
+          duration: nextDur,
+          rate: nextRate,
+          updatedAt:
+            typeof pb.updatedAt === 'number' && pb.updatedAt > 0
+              ? pb.updatedAt
+              : Date.now() + (useServerClock ? serverOffsetMsRef.current : 0),
+        };
+      }
+
       if (typeof targetPos === 'number' || nextDur !== undefined) {
         syncTimeDom(targetPos, nextDur);
       }
 
+      // Guard Video.js / native <video> listeners against echoing remote host commands back
+      isRemoteSyncRef.current = true;
+      if (remoteSyncTimerRef.current !== null) {
+        window.clearTimeout(remoteSyncTimerRef.current);
+      }
+      remoteSyncTimerRef.current = window.setTimeout(() => {
+        isRemoteSyncRef.current = false;
+        remoteSyncTimerRef.current = null;
+      }, 280);
+
       const vid = videoRef.current;
-      if (vid && typeof targetPos === 'number') {
-        const drift = Math.abs(vid.currentTime - targetPos);
-        // Never yank a buffering player on routine heartbeats; seek immediately only on explicit forceSeek
-        const canSeek = forceSeek
-          ? drift > 1.5
-          : !vid.seeking && vid.readyState >= 3 && drift > 10.0;
-        if (canSeek) {
-          vid.currentTime = targetPos;
+      if (vid) {
+        if (Math.abs(vid.playbackRate - nextRate) > 0.01) {
+          vid.playbackRate = nextRate;
+        }
+        if (typeof targetPos === 'number') {
+          const drift = Math.abs(vid.currentTime - targetPos);
+          // Sub-second precision: snap immediately on any host seek/pause/play (>=0.12s), heal heartbeats >0.65s
+          const canSeek = forceSeek
+            ? drift > 0.12
+            : !vid.seeking && vid.readyState >= 2 && drift > 0.65;
+          if (canSeek) {
+            const clamped =
+              Number.isFinite(vid.duration) && vid.duration > 0
+                ? Math.max(0, Math.min(vid.duration, targetPos))
+                : Math.max(0, targetPos);
+            try {
+              vid.currentTime = clamped;
+            } catch {
+              // ignore if metadata not yet loaded
+            }
+          }
         }
       }
 
@@ -293,12 +370,11 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           ? lastIframeKnownPosRef.current +
             (lastIframeStatusRef.current === 'playing' ? (now - lastIframeKnownAtRef.current) / 1000 : 0)
           : -1;
-        // Never spam hard seek commands on routine heartbeats when iframe hasn't reported time or drift is minor
         const shouldSeekIframe =
           typeof targetPos === 'number' &&
           (forceSeek
-            ? !hasKnownPos || Math.abs(estIframePos - targetPos) > 2.0
-            : hasKnownPos && Math.abs(estIframePos - targetPos) > 12.0);
+            ? !hasKnownPos || Math.abs(estIframePos - targetPos) > 0.5
+            : hasKnownPos && Math.abs(estIframePos - targetPos) > 2.5);
         const shouldToggleIframeStatus =
           (pb.status === 'playing' || pb.status === 'paused') &&
           (forceSeek || (lastIframeStatusRef.current !== null && pb.status !== lastIframeStatusRef.current));
@@ -361,91 +437,185 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     [computeCompensatedPos, syncTimeDom]
   );
 
-  // Real-time WebSocket room connection (when Node server provides /ws; cleanly falls back to Firestore on Vercel)
+  // Cleanup remote sync timer on unmount
+  useEffect(() => {
+    return () => {
+      if (remoteSyncTimerRef.current !== null) {
+        window.clearTimeout(remoteSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Real-time WebSocket room connection with auto-reconnect, server clock sync, and host-only enforcement
   useEffect(() => {
     if (!room?.code || !profile?.id) return;
-    let closed = false;
-    let ws: WebSocket | null = null;
-    try {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
-      wsRef.current = ws;
-    } catch {
-      return;
-    }
+    let disposed = false;
+    let reconnectAttempt = 0;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+    let activeWs: WebSocket | null = null;
 
-    ws.onopen = () => {
-      if (closed || !ws) return;
-      const r = roomRef.current;
-      ws.send(
-        JSON.stringify({
-          type: 'room:join',
-          roomCode: r?.code ?? room.code,
-          userId: profile.id,
-          displayName: profile.display_name,
-          playback: r?.playback_state ?? room.playback_state,
-          source: {
-            sourceType: r?.source_type ?? room.source_type,
-            sourceProvider: r?.source_provider ?? room.source_provider,
-            sourceUrl: r?.source_url ?? room.source_url,
-          },
-        })
-      );
-    };
-
-    ws.onerror = () => {
-      // Serverless deployments (Vercel) use Firestore sync below instead of WebSockets
-    };
-
-    ws.onmessage = (evt) => {
-      if (closed) return;
-      try {
-        const msg = JSON.parse(String(evt.data));
-        if (msg.type === 'room:sync') {
-          if (msg.speakingUsers && typeof msg.speakingUsers === 'object') {
-            setSpeakingMap(msg.speakingUsers);
-          }
-          if (!isControllerRef.current && msg.playback) {
-            applyRemotePlayback(msg.playback, { forceSeek: true });
-          }
-        } else if (msg.type === 'playback:command' && msg.playback) {
-          if (!isControllerRef.current || msg.userId !== profile.id) {
-            applyRemotePlayback(msg.playback, { forceSeek: true });
-          }
-        } else if (msg.type === 'reaction:burst' && msg.burst) {
-          setBursts((prev) => [...prev.slice(-24), msg.burst]);
-        } else if (msg.type === 'voice:speaking' && typeof msg.userId === 'string') {
-          setSpeakingMap((prev) => ({ ...prev, [msg.userId]: Boolean(msg.speaking) }));
-        } else if (
-          msg.type === 'webrtc:signal' &&
-          typeof msg.fromUid === 'string' &&
-          typeof msg.kind === 'string'
-        ) {
-          void handleWsSignalRef.current(
-            msg.fromUid,
-            msg.kind as 'offer' | 'answer' | 'ice',
-            msg.payload,
-            typeof msg.sessionId === 'string' ? msg.sessionId : undefined
-          );
-        }
-      } catch {
-        // ignore malformed ws message
+    const sendPing = (ws: WebSocket) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'clock:ping', clientTime: Date.now() }));
       }
     };
 
-    return () => {
-      closed = true;
+    const connect = () => {
+      if (disposed) return;
+      let ws: WebSocket;
       try {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'room:leave', roomCode: room.code }));
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      } catch {
+        return;
+      }
+      activeWs = ws;
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (disposed) {
+          ws.close();
+          return;
         }
-        ws?.close();
+        reconnectAttempt = 0;
+        const r = roomRef.current;
+        const vid = videoRef.current;
+        const currentPos =
+          vid && Number.isFinite(vid.currentTime) ? vid.currentTime : playbackPosRef.current;
+        const currentDur =
+          vid && Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : playbackDurRef.current;
+        const currentRate =
+          vid && Number.isFinite(vid.playbackRate) && vid.playbackRate > 0 ? vid.playbackRate : 1;
+
+        sendPing(ws);
+        ws.send(
+          JSON.stringify({
+            type: 'room:join',
+            roomCode: r?.code ?? room.code,
+            hostId: r?.host_id ?? room.host_id,
+            userId: profile.id,
+            displayName: profile.display_name,
+            playback: isControllerRef.current
+              ? {
+                  status: isPlayingRef.current ? 'playing' : 'paused',
+                  position: currentPos,
+                  duration: currentDur,
+                  rate: currentRate,
+                }
+              : (r?.playback_state ?? room.playback_state),
+            source: {
+              sourceType: r?.source_type ?? room.source_type,
+              sourceProvider: r?.source_provider ?? room.source_provider,
+              sourceUrl: r?.source_url ?? room.source_url,
+            },
+          })
+        );
+
+        if (pingTimer !== null) window.clearInterval(pingTimer);
+        pingTimer = window.setInterval(() => sendPing(ws), 25_000);
+        setWsOpenVersion((v) => v + 1);
+      };
+
+      ws.onerror = () => {
+        // Auto-reconnect handles transient drops; Firestore fallback remains active on serverless deployments
+      };
+
+      ws.onmessage = (evt) => {
+        if (disposed) return;
+        try {
+          const msg = JSON.parse(String(evt.data));
+          if (msg.type === 'clock:pong' && typeof msg.serverTime === 'number' && typeof msg.clientTime === 'number') {
+            const rtt = Math.max(0, Date.now() - msg.clientTime);
+            const estOffset = msg.serverTime - (msg.clientTime + rtt / 2);
+            serverOffsetMsRef.current = estOffset;
+          } else if (msg.type === 'room:sync') {
+            if (typeof msg.serverTime === 'number') {
+              serverOffsetMsRef.current = msg.serverTime - Date.now();
+            }
+            if (typeof msg.seq === 'number') {
+              lastAppliedSeqRef.current = msg.seq;
+            }
+            if (msg.speakingUsers && typeof msg.speakingUsers === 'object') {
+              setSpeakingMap(msg.speakingUsers);
+            }
+            if (!isControllerRef.current && msg.playback) {
+              applyRemotePlayback(msg.playback, { forceSeek: true, useServerClock: true });
+            }
+          } else if (msg.type === 'playback:command' && msg.playback) {
+            if (typeof msg.seq === 'number') {
+              if (msg.seq < lastAppliedSeqRef.current) return;
+              lastAppliedSeqRef.current = msg.seq;
+            }
+            if (!isControllerRef.current) {
+              applyRemotePlayback(msg.playback, {
+                forceSeek: msg.forceSeek !== false,
+                useServerClock: true,
+              });
+            }
+          } else if (msg.type === 'playback:heartbeat' && msg.playback) {
+            if (!isControllerRef.current) {
+              if (typeof msg.seq === 'number' && msg.seq < lastAppliedSeqRef.current) return;
+              applyRemotePlayback(msg.playback, { forceSeek: false, useServerClock: true });
+            }
+          } else if (msg.type === 'playback:rejected' && msg.playback) {
+            if (!isControllerRef.current) {
+              applyRemotePlayback(msg.playback, { forceSeek: true, useServerClock: true });
+            }
+          } else if (msg.type === 'reaction:burst' && msg.burst) {
+            setBursts((prev) => [...prev.slice(-24), msg.burst]);
+          } else if (msg.type === 'voice:speaking' && typeof msg.userId === 'string') {
+            setSpeakingMap((prev) => ({ ...prev, [msg.userId]: Boolean(msg.speaking) }));
+          } else if (msg.type === 'room:peer-joined' && typeof msg.userId === 'string') {
+            notifyPeerJoinedRef.current(msg.userId);
+          } else if (
+            msg.type === 'webrtc:signal' &&
+            typeof msg.fromUid === 'string' &&
+            typeof msg.kind === 'string'
+          ) {
+            void handleWsSignalRef.current(
+              msg.fromUid,
+              msg.kind as 'offer' | 'answer' | 'ice',
+              msg.payload,
+              typeof msg.sessionId === 'string' ? msg.sessionId : undefined
+            );
+          }
+        } catch {
+          // ignore malformed ws message
+        }
+      };
+
+      ws.onclose = () => {
+        if (pingTimer !== null) {
+          window.clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (wsRef.current === ws) wsRef.current = null;
+        if (!disposed) {
+          const delay = Math.min(8_000, 500 * Math.pow(2, reconnectAttempt));
+          reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
+          reconnectTimer = window.setTimeout(connect, delay);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (pingTimer !== null) window.clearInterval(pingTimer);
+      try {
+        if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+          activeWs.send(JSON.stringify({ type: 'room:leave', roomCode: room.code }));
+        }
+        activeWs?.close();
       } catch {
         // ignore socket teardown error
       }
-      if (wsRef.current === ws) wsRef.current = null;
+      if (wsRef.current === activeWs) wsRef.current = null;
     };
-  }, [room?.code, profile?.id, applyRemotePlayback]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [room?.code, room?.host_id, profile?.id, applyRemotePlayback]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Firestore real-time playback sync fallback (ensures multi-user sync on Vercel & Node alike)
   useEffect(() => {
@@ -453,23 +623,32 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     if (!pb || isControllerRef.current) return;
     if (pb.updatedAt && pb.updatedAt <= lastAppliedSyncTsRef.current) return;
     if (pb.updatedAt) lastAppliedSyncTsRef.current = pb.updatedAt;
-    applyRemotePlayback(pb);
+    // When WebSocket is connected and live, let WS own tight sub-second sync; Firestore catches up offline/serverless
+    const wsLive = wsRef.current?.readyState === WebSocket.OPEN;
+    applyRemotePlayback(pb, { forceSeek: !wsLive, useServerClock: false });
   }, [room?.playback_state?.updatedAt, room?.playback_state?.status, room?.playback_state?.position, applyRemotePlayback]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Host periodic playback heartbeat (WS every 15s, Firestore only every 30s to avoid snapshot churn & rebuffering)
+  // Host ultra-tight playback heartbeat (WS every 1.5s while playing, Firestore throttled to 20s)
   useEffect(() => {
     const rid = room?.id;
     const code = room?.code;
     if (!rid || !code) return;
     let lastFirestoreBeatAt = Date.now();
+    let tick = 0;
     const timer = window.setInterval(() => {
       if (!isControllerRef.current) return;
+      tick += 1;
       const vid = videoRef.current;
+      const playing = isPlayingRef.current;
+      // While paused, send WS heartbeat every 3 ticks (4.5s) to stay locked without waste
+      if (!playing && tick % 3 !== 0) return;
+
       const pos = vid && Number.isFinite(vid.currentTime) ? vid.currentTime : playbackPosRef.current;
       const dur = vid && Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : playbackDurRef.current;
+      const rate = vid && Number.isFinite(vid.playbackRate) && vid.playbackRate > 0 ? vid.playbackRate : 1;
       const now = Date.now();
       const pb = {
-        status: isPlayingRef.current ? ('playing' as const) : ('paused' as const),
+        status: playing ? ('playing' as const) : ('paused' as const),
         position: pos,
         duration: dur,
         updatedAt: now,
@@ -479,15 +658,15 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           JSON.stringify({
             type: 'playback:heartbeat',
             roomCode: code,
-            playback: pb,
+            playback: { ...pb, rate },
           })
         );
       }
-      if (isPlayingRef.current && now - lastFirestoreBeatAt >= 30_000) {
+      if (playing && now - lastFirestoreBeatAt >= 20_000) {
         lastFirestoreBeatAt = now;
         updatePlayback(rid, pb);
       }
-    }, 15_000);
+    }, 1_500);
     return () => window.clearInterval(timer);
   }, [room?.id, room?.code, updatePlayback]);
 
@@ -503,26 +682,37 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     voiceSpeakingMap,
     micPermissionDenied,
     autoplayBlocked,
+    voiceError,
     retryAudioPlayback,
     handleWsSignal,
+    notifyPeerJoined,
   } = useRoomVoice({
     roomId: room?.id,
     roomCode: room?.code,
     myUserId: profile?.id,
+    myDisplayName: profile?.display_name,
     seated: seatedMembersForVoice,
     myMicEnabled: myMicActive,
     deafened,
     audioMode,
     audioTargets,
     wsRef,
+    wsOpenVersion,
   });
   handleWsSignalRef.current = handleWsSignal;
+  notifyPeerJoinedRef.current = notifyPeerJoined;
 
   useEffect(() => {
     if (micPermissionDenied && myMicActive) {
       showToast('Autorisez l’accès au microphone dans votre navigateur pour parler.');
     }
   }, [micPermissionDenied, myMicActive, showToast]);
+
+  useEffect(() => {
+    if (voiceError) {
+      showToast(voiceError);
+    }
+  }, [voiceError, showToast]);
 
   const combinedSpeakingMap = useMemo(
     () => ({ ...speakingMap, ...voiceSpeakingMap }),
@@ -788,18 +978,19 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             const roomPb = roomRef.current?.playback_state;
             const prevStatusPlaying = roomPb?.status === 'playing';
             const now = Date.now();
-            // Compare against time-compensated playhead so normal playback NEVER triggers false jump broadcasts
-            const expectedPos = roomPb ? computeCompensatedPos(roomPb) ?? roomPb.position : 0;
+            // Compare against time-compensated playhead so even a 1s seek by the host propagates cleanly
+            const expectedPos = roomPb ? computeCompensatedPos(roomPb, false) ?? roomPb.position : 0;
             const jumped =
               typeof payload.currentTime === 'number' &&
-              Math.abs(payload.currentTime - expectedPos) > 6.5 &&
-              now - lastIframeSyncBroadcastAtRef.current > 3500;
+              Math.abs(payload.currentTime - expectedPos) > 0.9 &&
+              now - lastIframeSyncBroadcastAtRef.current > 300;
             if (payload.playing !== prevStatusPlaying || jumped) {
               lastIframeSyncBroadcastAtRef.current = now;
               broadcastPlaybackRef.current({
                 status: payload.playing ? 'playing' : 'paused',
                 position: nextPos,
                 duration: nextDur,
+                forceSeek: true,
               });
             }
           }
@@ -1030,7 +1221,9 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const actualIsHost =
     isAdmin || room.host_id === profile?.id || meMember?.role === 'host' || meMember?.role === 'cohost';
   const isOwner = isAdmin || room.host_id === profile?.id;
-  const isController = actualIsHost && !simulateViewer;
+  // Strictly host-only playback control (only room.host_id drives play/pause/seek for the whole room)
+  const isPlaybackHost = room.host_id === profile?.id;
+  const isController = isPlaybackHost && !simulateViewer;
   isControllerRef.current = isController;
 
   const seated = room.members.filter((m) => m.status === 'seated');
@@ -1040,22 +1233,42 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const micEnabled = !!meMember?.mic_enabled && !micLocked;
   const othersMuted = seated.some((m) => m.user_id !== profile?.id && m.mic_muted_by_host);
 
-  const broadcastPlayback = (patch: { status?: 'playing' | 'paused'; position?: number; duration?: number }) => {
+  const broadcastPlayback = (patch: {
+    status?: 'playing' | 'paused';
+    position?: number;
+    duration?: number;
+    rate?: number;
+    forceSeek?: boolean;
+    skipFirestore?: boolean;
+  }) => {
+    if (!isControllerRef.current) return;
+    const vid = videoRef.current;
+    const rate =
+      typeof patch.rate === 'number' && Number.isFinite(patch.rate) && patch.rate > 0
+        ? patch.rate
+        : vid && Number.isFinite(vid.playbackRate) && vid.playbackRate > 0
+          ? vid.playbackRate
+          : 1;
+    const now = Date.now();
     const pb = {
-      status: patch.status ?? (isPlaying ? 'playing' : 'paused'),
-      position: patch.position ?? playbackPosRef.current,
-      duration: patch.duration ?? playbackDurRef.current,
-      updatedAt: Date.now(),
+      status: patch.status ?? (isPlayingRef.current ? 'playing' : 'paused'),
+      position: patch.position ?? (vid && Number.isFinite(vid.currentTime) ? vid.currentTime : playbackPosRef.current),
+      duration: patch.duration ?? (vid && Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : playbackDurRef.current),
+      updatedAt: now,
     };
-    updatePlayback(room.id, pb);
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(
         JSON.stringify({
           type: 'playback:command',
           roomCode: room.code,
-          playback: pb,
+          forceSeek: patch.forceSeek !== false,
+          playback: { ...pb, rate },
         })
       );
+    }
+    if (!patch.skipFirestore) {
+      lastFirestoreCmdAtRef.current = now;
+      updatePlayback(room.id, pb);
     }
   };
   broadcastPlaybackRef.current = broadcastPlayback;
@@ -1530,15 +1743,25 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
       broadcastPlayback({ status: next ? 'playing' : 'paused', position: playbackPosRef.current });
       return;
     }
+    const suppressEcho = () => {
+      isRemoteSyncRef.current = true;
+      if (remoteSyncTimerRef.current !== null) window.clearTimeout(remoteSyncTimerRef.current);
+      remoteSyncTimerRef.current = window.setTimeout(() => {
+        isRemoteSyncRef.current = false;
+        remoteSyncTimerRef.current = null;
+      }, 240);
+    };
     if (vid.paused) {
+      suppressEcho();
       void vid.play().catch(() => {});
       setIsPlaying(true);
       if (endingLeft !== null) setEndingLeft(null);
-      broadcastPlayback({ status: 'playing', position: vid.currentTime });
+      broadcastPlayback({ status: 'playing', position: vid.currentTime, forceSeek: true });
     } else {
+      suppressEcho();
       vid.pause();
       setIsPlaying(false);
-      broadcastPlayback({ status: 'paused', position: vid.currentTime });
+      broadcastPlayback({ status: 'paused', position: vid.currentTime, forceSeek: true });
     }
   };
 
@@ -1562,10 +1785,16 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
       lastIframeKnownPosRef.current = nextPos;
       lastIframeKnownAtRef.current = Date.now();
     } else if (vid) {
+      isRemoteSyncRef.current = true;
+      if (remoteSyncTimerRef.current !== null) window.clearTimeout(remoteSyncTimerRef.current);
+      remoteSyncTimerRef.current = window.setTimeout(() => {
+        isRemoteSyncRef.current = false;
+        remoteSyncTimerRef.current = null;
+      }, 240);
       vid.currentTime = nextPos;
     }
     syncTimeDom(nextPos);
-    broadcastPlayback({ position: nextPos });
+    broadcastPlayback({ position: nextPos, forceSeek: true });
   };
 
   const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1587,10 +1816,17 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
       lastIframeKnownPosRef.current = nextPos;
       lastIframeKnownAtRef.current = Date.now();
     } else if (videoRef.current) {
+      isRemoteSyncRef.current = true;
+      if (remoteSyncTimerRef.current !== null) window.clearTimeout(remoteSyncTimerRef.current);
+      remoteSyncTimerRef.current = window.setTimeout(() => {
+        isRemoteSyncRef.current = false;
+        remoteSyncTimerRef.current = null;
+      }, 220);
       videoRef.current.currentTime = nextPos;
     }
     syncTimeDom(nextPos);
-    broadcastPlayback({ position: nextPos });
+    const shouldSkipFs = Date.now() - lastFirestoreCmdAtRef.current < 250;
+    broadcastPlayback({ position: nextPos, forceSeek: true, skipFirestore: shouldSkipFs });
   };
 
   const handleCopyInvite = async () => {
@@ -2144,6 +2380,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                         subtitleTracks={activeSubtitleTracks}
                         selectedSubtitleLang={selectedSubtitleLang}
                         isController={isController}
+                        isRemoteSyncRef={isRemoteSyncRef}
                         onVideoElement={(el) => {
                           videoRef.current = el;
                         }}
@@ -2155,6 +2392,12 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                           const pending = pendingQualitySeekRef.current;
                           if (pending) {
                             pendingQualitySeekRef.current = null;
+                            isRemoteSyncRef.current = true;
+                            if (remoteSyncTimerRef.current !== null) window.clearTimeout(remoteSyncTimerRef.current);
+                            remoteSyncTimerRef.current = window.setTimeout(() => {
+                              isRemoteSyncRef.current = false;
+                              remoteSyncTimerRef.current = null;
+                            }, 280);
                             if (pending.time > 0 && (!Number.isFinite(vid.duration) || pending.time < vid.duration)) {
                               vid.currentTime = pending.time;
                             }
@@ -2162,18 +2405,55 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                             else vid.pause();
                           } else if (initializedVideoUrlRef.current !== effectiveVideoUrl) {
                             initializedVideoUrlRef.current = effectiveVideoUrl;
-                            const startPos = computeCompensatedPos(room.playback_state) ?? 0;
+                            const authPb = lastAuthoritativePbRef.current ?? room.playback_state;
+                            const startPos = computeCompensatedPos(authPb, Boolean(lastAuthoritativePbRef.current)) ?? 0;
+                            isRemoteSyncRef.current = true;
+                            if (remoteSyncTimerRef.current !== null) window.clearTimeout(remoteSyncTimerRef.current);
+                            remoteSyncTimerRef.current = window.setTimeout(() => {
+                              isRemoteSyncRef.current = false;
+                              remoteSyncTimerRef.current = null;
+                            }, 280);
                             if (startPos > 0 && (!Number.isFinite(vid.duration) || startPos < vid.duration)) {
                               vid.currentTime = startPos;
                               syncTimeDom(startPos);
                             }
-                            if (room.playback_state.status === 'playing') {
+                            if (authPb.status === 'playing') {
                               void vid.play().catch(() => {});
                             }
                           }
                         }}
-                        onPlay={() => setIsPlaying(true)}
-                        onPause={() => setIsPlaying(false)}
+                        onPlay={(ct) => {
+                          setIsPlaying(true);
+                          if (isControllerRef.current && !isRemoteSyncRef.current) {
+                            if (endingLeft !== null) setEndingLeft(null);
+                            broadcastPlaybackRef.current({ status: 'playing', position: ct, forceSeek: true });
+                          }
+                        }}
+                        onPause={(ct) => {
+                          setIsPlaying(false);
+                          if (isControllerRef.current && !isRemoteSyncRef.current) {
+                            broadcastPlaybackRef.current({ status: 'paused', position: ct, forceSeek: true });
+                          }
+                        }}
+                        onSeeked={(ct) => {
+                          if (isControllerRef.current && !isRemoteSyncRef.current) {
+                            syncTimeDom(ct);
+                            broadcastPlaybackRef.current({ position: ct, forceSeek: true });
+                          }
+                        }}
+                        onRateChange={(rate) => {
+                          if (isControllerRef.current && !isRemoteSyncRef.current) {
+                            broadcastPlaybackRef.current({ rate, forceSeek: true });
+                          }
+                        }}
+                        onViewerLocalAttempt={() => {
+                          if (!isControllerRef.current && lastAuthoritativePbRef.current) {
+                            applyRemotePlayback(lastAuthoritativePbRef.current, {
+                              forceSeek: true,
+                              useServerClock: true,
+                            });
+                          }
+                        }}
                         onTimeUpdate={(ct, dur) => syncTimeDom(ct, dur)}
                         onEnded={() => {
                           setIsPlaying(false);

@@ -90,14 +90,20 @@ async function startServer() {
     alive: boolean;
   }
 
+  interface RoomPlaybackState {
+    status: 'playing' | 'paused';
+    position: number;
+    duration: number;
+    rate?: number;
+    updatedAt: number;
+    seq?: number;
+  }
+
   interface RoomChannel {
+    hostId: string | null;
+    seq: number;
     peers: Set<RoomPeer>;
-    playback?: {
-      status: 'playing' | 'paused';
-      position: number;
-      duration: number;
-      updatedAt: number;
-    };
+    playback?: RoomPlaybackState;
     source?: {
       sourceType: string;
       sourceProvider?: string;
@@ -106,6 +112,52 @@ async function startServer() {
   }
 
   const roomChannels = new Map<string, RoomChannel>();
+
+  const sanitizePlayback = (
+    raw: unknown,
+    serverNow: number,
+    seq: number
+  ): RoomPlaybackState | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const status: 'playing' | 'paused' = obj.status === 'playing' ? 'playing' : 'paused';
+    const position =
+      typeof obj.position === 'number' && Number.isFinite(obj.position) && obj.position >= 0
+        ? obj.position
+        : 0;
+    const duration =
+      typeof obj.duration === 'number' && Number.isFinite(obj.duration) && obj.duration > 0
+        ? obj.duration
+        : 0;
+    const rate =
+      typeof obj.rate === 'number' && Number.isFinite(obj.rate) && obj.rate >= 0.25 && obj.rate <= 4
+        ? obj.rate
+        : 1;
+    const clampedPos = duration > 0 ? Math.min(duration, position) : position;
+    return {
+      status,
+      position: clampedPos,
+      duration,
+      rate,
+      updatedAt: serverNow,
+      seq,
+    };
+  };
+
+  const getCompensatedPlayback = (
+    pb: RoomPlaybackState | undefined,
+    serverNow: number
+  ): RoomPlaybackState | null => {
+    if (!pb) return null;
+    if (pb.status === 'playing' && pb.updatedAt) {
+      const rate = typeof pb.rate === 'number' && pb.rate > 0 ? pb.rate : 1;
+      const elapsedSec = Math.max(0, (serverNow - pb.updatedAt) / 1000) * rate;
+      const nextPos =
+        pb.duration > 0 ? Math.min(pb.duration, pb.position + elapsedSec) : pb.position + elapsedSec;
+      return { ...pb, position: nextPos, updatedAt: serverNow };
+    }
+    return { ...pb, updatedAt: serverNow };
+  };
 
   const broadcastToRoom = (
     roomCode: string,
@@ -160,6 +212,18 @@ async function startServer() {
 
       const type = typeof msg.type === 'string' ? msg.type : '';
       const rawCode = typeof msg.roomCode === 'string' ? msg.roomCode.trim().toUpperCase() : '';
+      const serverNow = Date.now();
+
+      if (type === 'clock:ping') {
+        ws.send(
+          JSON.stringify({
+            type: 'clock:pong',
+            clientTime: typeof msg.clientTime === 'number' ? msg.clientTime : serverNow,
+            serverTime: serverNow,
+          })
+        );
+        return;
+      }
 
       if (type === 'room:join' && rawCode && typeof msg.userId === 'string') {
         if (peerRef.roomCode !== rawCode) {
@@ -167,9 +231,17 @@ async function startServer() {
         }
         let ch = roomChannels.get(rawCode);
         if (!ch) {
-          ch = { peers: new Set() };
+          ch = { hostId: null, seq: 0, peers: new Set() };
           roomChannels.set(rawCode, ch);
         }
+
+        // Lock hostId once known; never allow a viewer to overwrite the room hostId
+        const claimedHostId =
+          typeof msg.hostId === 'string' && msg.hostId.trim() ? msg.hostId.trim() : null;
+        if (!ch.hostId && claimedHostId) {
+          ch.hostId = claimedHostId;
+        }
+
         const peer: RoomPeer = {
           ws,
           userId: msg.userId,
@@ -181,11 +253,14 @@ async function startServer() {
         peerRef.roomCode = rawCode;
         peerRef.peer = peer;
 
-        if (!ch.playback && msg.playback && typeof msg.playback === 'object') {
-          const pb = msg.playback as RoomChannel['playback'];
-          if (pb) ch.playback = pb;
+        const isHostPeer = Boolean(ch.hostId && peer.userId === ch.hostId);
+        if ((!ch.playback || isHostPeer) && msg.playback && typeof msg.playback === 'object') {
+          const sanitized = sanitizePlayback(msg.playback, serverNow, ch.seq);
+          if (sanitized && (!ch.playback || isHostPeer)) {
+            ch.playback = sanitized;
+          }
         }
-        if (!ch.source && msg.source && typeof msg.source === 'object') {
+        if ((!ch.source || isHostPeer) && msg.source && typeof msg.source === 'object') {
           const src = msg.source as RoomChannel['source'];
           if (src) ch.source = src;
         }
@@ -195,27 +270,27 @@ async function startServer() {
           if (p.speaking) speakingUsers[p.userId] = true;
         }
 
-        let syncedPlayback = ch.playback ?? null;
-        if (syncedPlayback && syncedPlayback.status === 'playing' && syncedPlayback.updatedAt) {
-          const elapsedSec = Math.max(0, (Date.now() - syncedPlayback.updatedAt) / 1000);
-          const nextPos =
-            syncedPlayback.duration > 0
-              ? Math.min(syncedPlayback.duration, syncedPlayback.position + elapsedSec)
-              : syncedPlayback.position + elapsedSec;
-          syncedPlayback = {
-            ...syncedPlayback,
-            position: nextPos,
-            updatedAt: Date.now(),
-          };
-        }
+        const syncedPlayback = getCompensatedPlayback(ch.playback, serverNow);
 
         ws.send(
           JSON.stringify({
             type: 'room:sync',
+            hostId: ch.hostId,
+            seq: ch.seq,
+            serverTime: serverNow,
             playback: syncedPlayback,
             source: ch.source ?? null,
             speakingUsers,
           })
+        );
+        broadcastToRoom(
+          rawCode,
+          {
+            type: 'room:peer-joined',
+            userId: peer.userId,
+            displayName: peer.displayName,
+          },
+          ws
         );
         return;
       }
@@ -225,14 +300,67 @@ async function startServer() {
       const ch = roomChannels.get(code);
       if (!ch) return;
 
+      const isAuthorizedHost = Boolean(ch.hostId && peerRef.peer.userId === ch.hostId);
+
       if (type === 'playback:command' && msg.playback && typeof msg.playback === 'object') {
-        ch.playback = msg.playback as RoomChannel['playback'];
+        if (!isAuthorizedHost) {
+          ws.send(
+            JSON.stringify({
+              type: 'playback:rejected',
+              reason: 'host_only',
+              hostId: ch.hostId,
+              seq: ch.seq,
+              serverTime: serverNow,
+              playback: getCompensatedPlayback(ch.playback, serverNow),
+            })
+          );
+          return;
+        }
+        ch.seq += 1;
+        const nextPb = sanitizePlayback(msg.playback, serverNow, ch.seq);
+        if (!nextPb) return;
+        ch.playback = nextPb;
         broadcastToRoom(
           code,
-          { type: 'playback:command', userId: peerRef.peer.userId, playback: ch.playback },
+          {
+            type: 'playback:command',
+            userId: peerRef.peer.userId,
+            hostId: ch.hostId,
+            seq: ch.seq,
+            serverTime: serverNow,
+            forceSeek: msg.forceSeek !== false,
+            playback: nextPb,
+          },
+          ws
+        );
+      } else if (type === 'playback:heartbeat' && msg.playback && typeof msg.playback === 'object') {
+        if (!isAuthorizedHost) return;
+        const nextPb = sanitizePlayback(msg.playback, serverNow, ch.seq);
+        if (!nextPb) return;
+        ch.playback = nextPb;
+        broadcastToRoom(
+          code,
+          {
+            type: 'playback:heartbeat',
+            userId: peerRef.peer.userId,
+            hostId: ch.hostId,
+            seq: ch.seq,
+            serverTime: serverNow,
+            playback: nextPb,
+          },
           ws
         );
       } else if (type === 'source:change' && msg.source && typeof msg.source === 'object') {
+        if (!isAuthorizedHost) {
+          ws.send(
+            JSON.stringify({
+              type: 'source:rejected',
+              reason: 'host_only',
+              source: ch.source ?? null,
+            })
+          );
+          return;
+        }
         ch.source = msg.source as RoomChannel['source'];
         broadcastToRoom(
           code,
@@ -249,8 +377,6 @@ async function startServer() {
           { type: 'voice:speaking', userId: peerRef.peer.userId, speaking },
           ws
         );
-      } else if (type === 'playback:heartbeat' && msg.playback && typeof msg.playback === 'object') {
-        ch.playback = msg.playback as RoomChannel['playback'];
       } else if (
         type === 'webrtc:signal' &&
         typeof msg.toUid === 'string' &&

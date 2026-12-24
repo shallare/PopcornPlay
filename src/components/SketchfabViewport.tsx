@@ -19,22 +19,61 @@ export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
   const existing = glbPromiseCache.get(uid);
   if (existing) return existing;
 
-  const loader = new GLTFLoader();
-  const promise = new Promise<CachedGlbAsset>((resolve, reject) => {
-    loader.load(
-      `/api/sketchfab/model/${encodeURIComponent(uid)}`,
-      (gltf) => {
-        resolve({
-          scene: gltf.scene,
-          clips: Array.isArray(gltf.animations) ? gltf.animations : [],
-        });
-      },
-      undefined,
-      (err) => {
-        glbPromiseCache.delete(uid);
-        reject(err);
+  const promise = (async (): Promise<CachedGlbAsset> => {
+    const url = `/api/sketchfab/model/${encodeURIComponent(uid)}`;
+    let arrayBuffer: ArrayBuffer | null = null;
+    let lastErr: unknown = null;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(url);
+        if (res.ok) {
+          arrayBuffer = await res.arrayBuffer();
+          break;
+        }
+        if (res.status === 429 || res.status === 502 || res.status === 503) {
+          const retryHeader = Number.parseInt(res.headers.get('retry-after') || '0', 10);
+          const delayMs = Math.min(4500, Math.max(900, retryHeader > 0 ? retryHeader * 1000 : 1200 * (attempt + 1)));
+          lastErr = new Error(`HTTP ${res.status}`);
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, delayMs));
+            continue;
+          }
+        }
+        throw new Error(`HTTP ${res.status}`);
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+          continue;
+        }
       }
-    );
+    }
+
+    if (!arrayBuffer) {
+      throw lastErr || new Error('GLB download failed');
+    }
+
+    const loader = new GLTFLoader();
+    return await new Promise<CachedGlbAsset>((resolve, reject) => {
+      loader.parse(
+        arrayBuffer,
+        '',
+        (gltf) => {
+          resolve({
+            scene: gltf.scene,
+            clips: Array.isArray(gltf.animations) ? gltf.animations : [],
+          });
+        },
+        (err) => {
+          reject(err);
+        }
+      );
+    });
+  })().catch((err) => {
+    glbPromiseCache.delete(uid);
+    console.warn('[3D] Failed to load Sketchfab model', uid, err);
+    throw err;
   });
 
   if (glbPromiseCache.size >= MAX_GLB_CACHE_ENTRIES) {
@@ -85,6 +124,7 @@ export function SketchfabLiveViewport({
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [animNames, setAnimNames] = useState<string[]>([]);
   const [animIndex, setAnimIndex] = useState(0);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   const cycleAnimation = useCallback(() => {
     const actions = actionsRef.current;
@@ -122,7 +162,8 @@ export function SketchfabLiveViewport({
         alpha: true,
         powerPreference: 'high-performance',
       });
-    } catch {
+    } catch (err) {
+      console.warn('[3D] WebGLRenderer init failed:', err);
       setStatus('error');
       return;
     }
@@ -130,22 +171,33 @@ export function SketchfabLiveViewport({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.22;
+    renderer.toneMappingExposure = 1.25;
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    const scene = new THREE.Scene();
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envTarget.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      if (!disposed) setStatus('error');
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
-    const camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.05, 200);
+    const scene = new THREE.Scene();
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envTarget = pmrem.fromScene(roomEnv, 0.04);
+      scene.environment = envTarget.texture;
+      roomEnv.dispose();
+      pmrem.dispose();
+    } catch (err) {
+      console.warn('[3D] PMREMGenerator unavailable, continuing with direct lights:', err);
+    }
+
+    const camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.05, 250);
     camera.position.set(0, 1.2, 3.4);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -156,11 +208,14 @@ export function SketchfabLiveViewport({
     controls.target.set(0, 0.7, 0);
     controls.update();
 
-    scene.add(new THREE.HemisphereLight(0xfff4e6, 0x1e0b10, 1.35));
-    const keyLight = new THREE.DirectionalLight(0xfff6e5, 1.85);
+    scene.add(new THREE.HemisphereLight(0xfff4e6, 0x221015, 1.5));
+    const keyLight = new THREE.DirectionalLight(0xfff6e5, 2.0);
     keyLight.position.set(3.2, 5.5, 4.4);
     scene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight(0xe54458, 0.9);
+    const fillLight = new THREE.DirectionalLight(0xfde6d2, 0.9);
+    fillLight.position.set(0, 2.0, 5.0);
+    scene.add(fillLight);
+    const rimLight = new THREE.DirectionalLight(0xe54458, 0.95);
     rimLight.position.set(-3.8, 2.8, -3.5);
     scene.add(rimLight);
 
@@ -179,7 +234,17 @@ export function SketchfabLiveViewport({
       .then((asset) => {
         if (disposed) return;
 
-        const cloned = SkeletonUtils.clone(asset.scene);
+        let cloned: THREE.Object3D;
+        try {
+          cloned = SkeletonUtils.clone(asset.scene);
+        } catch {
+          cloned = asset.scene.clone(true);
+        }
+        cloned.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            obj.frustumCulled = false;
+          }
+        });
         cloned.updateMatrixWorld(true);
 
         const box = new THREE.Box3().setFromObject(cloned);
@@ -223,38 +288,43 @@ export function SketchfabLiveViewport({
 
         // Bind real embedded animations directly from the GLB
         if (asset.clips.length > 0) {
-          const mixer = new THREE.AnimationMixer(cloned);
-          mixerRef.current = mixer;
-          const actions = asset.clips.map((clip) => {
-            const act = mixer.clipAction(clip);
-            act.setLoop(THREE.LoopRepeat, Infinity);
-            return act;
-          });
-          actionsRef.current = actions;
-          activeIdxRef.current = 0;
-          actions[0].play();
-          setAnimIndex(0);
-          setAnimNames(
-            asset.clips.map((clip, i) => formatClipLabel(clip.name, i, asset.clips.length))
-          );
+          try {
+            const mixer = new THREE.AnimationMixer(cloned);
+            mixerRef.current = mixer;
+            const actions = asset.clips.map((clip) => {
+              const act = mixer.clipAction(clip);
+              act.setLoop(THREE.LoopRepeat, Infinity);
+              return act;
+            });
+            actionsRef.current = actions;
+            activeIdxRef.current = 0;
+            actions[0].play();
+            setAnimIndex(0);
+            setAnimNames(
+              asset.clips.map((clip, i) => formatClipLabel(clip.name, i, asset.clips.length))
+            );
+          } catch (err) {
+            console.warn('[3D] AnimationMixer setup skipped:', err);
+          }
         }
 
         setStatus('ready');
       })
-      .catch(() => {
+      .catch((err) => {
+        console.warn('[3D] Viewport render failed for', uid, err);
         if (!disposed) setStatus('error');
       });
 
-    const timer = new THREE.Timer();
-    timer.connect(document);
+    let lastNow = performance.now();
     let rafId = 0;
 
-    const tick = (timestamp?: number) => {
+    const tick = () => {
       if (disposed) return;
       rafId = requestAnimationFrame(tick);
       if (document.hidden) return;
-      timer.update(timestamp);
-      const delta = Math.min(0.05, timer.getDelta());
+      const now = performance.now();
+      const delta = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
+      lastNow = now;
       if (mixerRef.current) {
         mixerRef.current.update(delta);
       }
@@ -266,16 +336,16 @@ export function SketchfabLiveViewport({
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
-      timer.dispose();
       ro.disconnect();
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       mixerRef.current?.stopAllAction();
       mixerRef.current = null;
       actionsRef.current = [];
       controls.dispose();
-      envTarget.dispose();
+      envTarget?.dispose();
       renderer.dispose();
     };
-  }, [uid, interactive, fitPadding]);
+  }, [uid, interactive, fitPadding, retryNonce]);
 
   const currentAnimLabel = animNames[animIndex] || null;
 
@@ -296,10 +366,21 @@ export function SketchfabLiveViewport({
       )}
 
       {status === 'error' && (
-        <div className="absolute inset-0 flex items-center justify-center p-3 text-center">
-          <p className="text-[11px] font-medium text-white/65">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 p-3 text-center">
+          <p className="text-[11px] font-medium text-white/75">
             Modèle 3D indisponible pour le moment
           </p>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              glbPromiseCache.delete(uid);
+              setRetryNonce((n) => n + 1);
+            }}
+            className="px-3.5 py-1.5 rounded-full bg-[#6C151E] hover:brightness-110 border border-[#F5DABF]/40 text-[#F5DABF] text-[11px] font-bold cursor-pointer"
+          >
+            Réessayer
+          </button>
         </div>
       )}
 

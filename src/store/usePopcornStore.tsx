@@ -116,6 +116,9 @@ interface PopcornContextValue {
   lang: LanguageCode;
   t: ReturnType<typeof getCopy>;
   rooms: Room[];
+  roomsLoading: boolean;
+  roomsError: string | null;
+  retryLoadRooms: () => void;
   catalog: CatalogItem[];
   watchlistIds: string[];
   myListItems: CatalogItem[];
@@ -432,6 +435,9 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   const [publicRoomsMap, setPublicRoomsMap] = useState<Record<string, DocumentData>>({});
   const [hostedRoomsMap, setHostedRoomsMap] = useState<Record<string, DocumentData>>({});
   const [admittedRoomsMap, setAdmittedRoomsMap] = useState<Record<string, DocumentData>>({});
+  const [roomsLoading, setRoomsLoading] = useState<boolean>(true);
+  const [roomsError, setRoomsError] = useState<string | null>(null);
+  const [roomsRetryNonce, setRoomsRetryNonce] = useState<number>(0);
   const [membersByRoom, setMembersByRoom] = useState<Record<string, RoomMember[]>>({});
   const [catalog, setCatalog] = useState<CatalogItem[]>(INITIAL_CATALOG);
   const [watchlistIds, setWatchlistIds] = useState<string[]>([]);
@@ -633,6 +639,8 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         setPublicRoomsMap({});
         setHostedRoomsMap({});
         setAdmittedRoomsMap({});
+        setRoomsError(null);
+        setRoomsLoading(false);
         setMembersByRoom({});
         setContinueWatching([]);
         setJoinRequests([]);
@@ -732,7 +740,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         hydrateUserState(uid, snap.data(), authUser?.email);
       },
       (error) => {
-        if (!isAbortError(error)) handleFirestoreError(error, OperationType.GET, userPath);
+        if (!isAbortError(error)) console.warn('[users snapshot]', userPath, error);
       }
     );
 
@@ -746,7 +754,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         setContinueWatching(items);
       },
       (error) => {
-        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, cwPath);
+        if (!isAbortError(error)) console.warn('[continueWatching snapshot]', cwPath, error);
       }
     );
 
@@ -774,46 +782,217 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, uid, authUser?.email, hydrateUserState, refreshCatalog]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 3. Live Rooms listeners (public rooms + host's own rooms, or ALL rooms for platform admin)
+  // 3. Live Rooms listeners (equality-filtered so old ended rooms never hide new live public rooms)
+  const retryLoadRooms = useCallback(() => {
+    setRoomsError(null);
+    setRoomsLoading(true);
+    setRoomsRetryNonce((n) => n + 1);
+  }, []);
+
   useEffect(() => {
     if (!authReady || !uid) return;
-    const publicOrAdminQuery = isAdmin
-      ? query(collection(db, 'rooms'), limit(50))
-      : query(collection(db, 'rooms'), where('visibility', '==', 'public'), limit(40));
+    let cancelled = false;
+    setRoomsLoading(true);
+    setRoomsError(null);
 
-    const unsubPublic = onSnapshot(
-      publicOrAdminQuery,
-      (snap) => {
-        const next: Record<string, DocumentData> = {};
-        for (const docSnap of snap.docs) {
-          next[docSnap.id] = docSnap.data();
+    const publicLiveMap: Record<string, DocumentData> = {};
+    const publicSchedMap: Record<string, DocumentData> = {};
+    const hostedLiveMap: Record<string, DocumentData> = {};
+    const hostedSchedMap: Record<string, DocumentData> = {};
+    const hostedEndedMap: Record<string, DocumentData> = {};
+    let unsubFallbackPublic: (() => void) | null = null;
+    let unsubFallbackHosted: (() => void) | null = null;
+    let fallbackPublicActive = false;
+    let fallbackHostedActive = false;
+
+    const flushPublic = () => {
+      if (cancelled) return;
+      setPublicRoomsMap({ ...publicSchedMap, ...publicLiveMap });
+      setRoomsLoading(false);
+    };
+
+    const flushHosted = () => {
+      if (cancelled) return;
+      setHostedRoomsMap({ ...hostedEndedMap, ...hostedSchedMap, ...hostedLiveMap });
+    };
+
+    const startPublicFallback = () => {
+      if (cancelled || fallbackPublicActive) return;
+      fallbackPublicActive = true;
+      const fbQuery = isAdmin
+        ? query(collection(db, 'rooms'), limit(250))
+        : query(collection(db, 'rooms'), where('visibility', '==', 'public'), limit(250));
+      unsubFallbackPublic = onSnapshot(
+        fbQuery,
+        (snap) => {
+          const next: Record<string, DocumentData> = {};
+          for (const docSnap of snap.docs) {
+            const data = docSnap.data();
+            if (isAdmin || data.status === 'live' || data.status === 'scheduled') {
+              next[docSnap.id] = data;
+            }
+          }
+          if (!cancelled) {
+            setPublicRoomsMap(next);
+            setRoomsLoading(false);
+            setRoomsError(null);
+          }
+        },
+        (error) => {
+          if (cancelled || isAbortError(error)) return;
+          console.warn('[rooms fallback]', error);
+          setRoomsLoading(false);
+          setRoomsError(
+            lang === 'en'
+              ? 'Unable to load public rooms right now.'
+              : 'Impossible de charger les salles publiques pour le moment.'
+          );
         }
-        setPublicRoomsMap(next);
+      );
+    };
+
+    const startHostedFallback = () => {
+      if (cancelled || fallbackHostedActive) return;
+      fallbackHostedActive = true;
+      unsubFallbackHosted = onSnapshot(
+        query(collection(db, 'rooms'), where('hostId', '==', uid), limit(100)),
+        (snap) => {
+          const next: Record<string, DocumentData> = {};
+          for (const docSnap of snap.docs) {
+            next[docSnap.id] = docSnap.data();
+          }
+          if (!cancelled) setHostedRoomsMap(next);
+        },
+        (error) => {
+          if (!cancelled && !isAbortError(error)) console.warn('[hosted rooms fallback]', error);
+        }
+      );
+    };
+
+    const publicLiveQuery = isAdmin
+      ? query(collection(db, 'rooms'), where('status', '==', 'live'), limit(100))
+      : query(
+          collection(db, 'rooms'),
+          where('visibility', '==', 'public'),
+          where('status', '==', 'live'),
+          limit(100)
+        );
+    const publicSchedQuery = isAdmin
+      ? query(collection(db, 'rooms'), where('status', '==', 'scheduled'), limit(50))
+      : query(
+          collection(db, 'rooms'),
+          where('visibility', '==', 'public'),
+          where('status', '==', 'scheduled'),
+          limit(50)
+        );
+
+    const unsubPublicLive = onSnapshot(
+      publicLiveQuery,
+      (snap) => {
+        for (const key of Object.keys(publicLiveMap)) delete publicLiveMap[key];
+        for (const docSnap of snap.docs) {
+          publicLiveMap[docSnap.id] = docSnap.data();
+        }
+        setRoomsError(null);
+        flushPublic();
       },
       (error) => {
-        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'rooms');
+        if (cancelled || isAbortError(error)) return;
+        console.warn('[rooms public live]', error);
+        startPublicFallback();
       }
     );
 
-    const unsubHosted = onSnapshot(
-      query(collection(db, 'rooms'), where('hostId', '==', uid), limit(30)),
+    const unsubPublicSched = onSnapshot(
+      publicSchedQuery,
       (snap) => {
-        const next: Record<string, DocumentData> = {};
+        for (const key of Object.keys(publicSchedMap)) delete publicSchedMap[key];
         for (const docSnap of snap.docs) {
-          next[docSnap.id] = docSnap.data();
+          publicSchedMap[docSnap.id] = docSnap.data();
         }
-        setHostedRoomsMap(next);
+        flushPublic();
       },
       (error) => {
-        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'rooms');
+        if (!cancelled && !isAbortError(error)) {
+          console.warn('[rooms public scheduled]', error);
+        }
+      }
+    );
+
+    const unsubHostedLive = onSnapshot(
+      query(
+        collection(db, 'rooms'),
+        where('hostId', '==', uid),
+        where('status', '==', 'live'),
+        limit(50)
+      ),
+      (snap) => {
+        for (const key of Object.keys(hostedLiveMap)) delete hostedLiveMap[key];
+        for (const docSnap of snap.docs) {
+          hostedLiveMap[docSnap.id] = docSnap.data();
+        }
+        flushHosted();
+      },
+      (error) => {
+        if (cancelled || isAbortError(error)) return;
+        console.warn('[rooms hosted live]', error);
+        startHostedFallback();
+      }
+    );
+
+    const unsubHostedSched = onSnapshot(
+      query(
+        collection(db, 'rooms'),
+        where('hostId', '==', uid),
+        where('status', '==', 'scheduled'),
+        limit(30)
+      ),
+      (snap) => {
+        for (const key of Object.keys(hostedSchedMap)) delete hostedSchedMap[key];
+        for (const docSnap of snap.docs) {
+          hostedSchedMap[docSnap.id] = docSnap.data();
+        }
+        flushHosted();
+      },
+      (error) => {
+        if (!cancelled && !isAbortError(error)) {
+          console.warn('[rooms hosted scheduled]', error);
+        }
+      }
+    );
+
+    const unsubHostedEnded = onSnapshot(
+      query(
+        collection(db, 'rooms'),
+        where('hostId', '==', uid),
+        where('status', '==', 'ended'),
+        limit(30)
+      ),
+      (snap) => {
+        for (const key of Object.keys(hostedEndedMap)) delete hostedEndedMap[key];
+        for (const docSnap of snap.docs) {
+          hostedEndedMap[docSnap.id] = docSnap.data();
+        }
+        flushHosted();
+      },
+      (error) => {
+        if (!cancelled && !isAbortError(error)) {
+          console.warn('[rooms hosted ended]', error);
+        }
       }
     );
 
     return () => {
-      unsubPublic();
-      unsubHosted();
+      cancelled = true;
+      unsubPublicLive();
+      unsubPublicSched();
+      unsubHostedLive();
+      unsubHostedSched();
+      unsubHostedEnded();
+      unsubFallbackPublic?.();
+      unsubFallbackHosted?.();
     };
-  }, [authReady, uid, isAdmin]);
+  }, [authReady, uid, isAdmin, lang, roomsRetryNonce]);
 
   // 3b. Manual no-KYC Payment Config, Payment Requests & Admin Promo Codes listeners
   useEffect(() => {
@@ -956,28 +1135,45 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   const roomsRef = useRef(rooms);
   roomsRef.current = rooms;
 
-  // Fetch member snapshots once per newly discovered live room (quota-efficient)
+  // Fetch member snapshots for live rooms & refresh seat counts periodically while visible
   useEffect(() => {
     if (!authReady || !uid) return;
     const liveIds = rawRoomDocs
       .filter((d) => d.status === 'live')
       .map((d) => String(d.id ?? ''))
-      .filter((id) => id && !fetchedMemberRoomsRef.current.has(id));
+      .filter(Boolean);
 
     if (liveIds.length === 0) return;
 
     const targetIds = isAdmin ? liveIds : liveIds.slice(0, 12);
-    targetIds.forEach((roomId) => {
-      fetchedMemberRoomsRef.current.add(roomId);
-      void getDocs(query(collection(db, 'rooms', roomId, 'members'), limit(isAdmin ? 100 : 25)))
-        .then((snap) => {
-          const list = snap.docs.map((ds) => mapMemberDoc(ds.data()));
-          setMembersByRoom((prev) => ({ ...prev, [roomId]: list }));
-        })
-        .catch(() => {
-          // Ignore if room access revoked concurrently
-        });
-    });
+    const fetchMembersBatch = (ids: string[]) => {
+      ids.forEach((roomId) => {
+        void getDocs(query(collection(db, 'rooms', roomId, 'members'), limit(isAdmin ? 100 : 25)))
+          .then((snap) => {
+            fetchedMemberRoomsRef.current.add(roomId);
+            const list = snap.docs.map((ds) => mapMemberDoc(ds.data()));
+            setMembersByRoom((prev) => ({ ...prev, [roomId]: list }));
+          })
+          .catch(() => {
+            // Leave room uncached so a transient failure retries later
+          });
+      });
+    };
+
+    const uncached = targetIds.filter((id) => !fetchedMemberRoomsRef.current.has(id));
+    if (uncached.length > 0) {
+      fetchMembersBatch(uncached);
+    }
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchMembersBatch(targetIds);
+      }
+    }, 30_000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
   }, [authReady, uid, isAdmin, rawRoomDocs]);
 
   // Live onSnapshot for currently active CinemaRoom document & members subcollection
@@ -999,7 +1195,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         setMembersByRoom((prev) => ({ ...prev, [activeRoomId]: list }));
       },
       (error) => {
-        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, membersPath);
+        if (!isAbortError(error)) console.warn('[room members snapshot]', membersPath, error);
       }
     );
 
@@ -1007,20 +1203,50 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     const unsubRoom = onSnapshot(
       doc(db, 'rooms', activeRoomId),
       (snap) => {
-        if (!snap.exists()) return;
+        if (!snap.exists()) {
+          setPublicRoomsMap((prev) => {
+            if (!prev[activeRoomId]) return prev;
+            const copy = { ...prev };
+            delete copy[activeRoomId];
+            return copy;
+          });
+          setHostedRoomsMap((prev) => {
+            if (!prev[activeRoomId]) return prev;
+            const copy = { ...prev };
+            delete copy[activeRoomId];
+            return copy;
+          });
+          setAdmittedRoomsMap((prev) => {
+            if (!prev[activeRoomId]) return prev;
+            const copy = { ...prev };
+            delete copy[activeRoomId];
+            return copy;
+          });
+          setActiveRoomCode(null);
+          return;
+        }
         const d = snap.data();
-        if (d.visibility === 'private' && d.hostId !== uid) {
+        if (d.hostId !== uid) {
           setAdmittedRoomsMap((prev) => ({ ...prev, [activeRoomId]: d }));
+        } else {
+          setHostedRoomsMap((prev) => ({ ...prev, [activeRoomId]: d }));
         }
       },
       (error) => {
-        if (!isAbortError(error)) handleFirestoreError(error, OperationType.GET, roomPath);
+        if (!isAbortError(error)) console.warn('[active room snapshot]', roomPath, error);
       }
     );
 
     return () => {
       unsubMembers();
       unsubRoom();
+      setAdmittedRoomsMap((prev) => {
+        const existing = prev[activeRoomId];
+        if (!existing || existing.visibility === 'private') return prev;
+        const copy = { ...prev };
+        delete copy[activeRoomId];
+        return copy;
+      });
     };
   }, [authReady, uid, activeRoomId]);
 
@@ -1068,7 +1294,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
           syncCombined();
         },
         (error) => {
-          if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, jrPath);
+          if (!isAbortError(error)) console.warn('[joinRequests snapshot]', jrPath, error);
         }
       );
     });
@@ -1164,7 +1390,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         );
       },
       (error) => {
-        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'friendRequests');
+        if (!isAbortError(error)) console.warn('[friendRequests incoming]', error);
       }
     );
 
@@ -1195,7 +1421,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         );
       },
       (error) => {
-        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'friendRequests');
+        if (!isAbortError(error)) console.warn('[friendRequests outgoing]', error);
       }
     );
 
@@ -1215,7 +1441,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         setFriendshipsList(list.filter((f) => Boolean(f.friendUid)));
       },
       (error) => {
-        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'friendships');
+        if (!isAbortError(error)) console.warn('[friendships snapshot]', error);
       }
     );
 
@@ -1247,7 +1473,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         );
       },
       (error) => {
-        if (!isAbortError(error)) handleFirestoreError(error, OperationType.LIST, 'roomInvites');
+        if (!isAbortError(error)) console.warn('[roomInvites snapshot]', error);
       }
     );
 
@@ -2080,6 +2306,12 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         });
       }
       await batch.commit();
+      setHostedRoomsMap((prev) =>
+        prev[roomId] ? { ...prev, [roomId]: { ...prev[roomId], status: 'live' } } : prev
+      );
+      setPublicRoomsMap((prev) =>
+        prev[roomId] ? { ...prev, [roomId]: { ...prev[roomId], status: 'live' } } : prev
+      );
       openRoom(room.code);
     } catch (error) {
       if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
@@ -2104,9 +2336,12 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       input.sourceProvider ??
       (input.sourceType === 'embed_url' ? 'youtube' : input.sourceType === 'upload' ? 'upload' : 'direct');
     const isTmdbDirect = sourceProvider === 'direct' && Boolean(input.tmdbNumericId);
-    const cleanSourceUrl = isTmdbDirect
-      ? input.sourceUrl.trim().slice(0, 1000) || 'autoflix://pending'
-      : input.sourceUrl.trim().slice(0, 1000) || SAMPLE_STREAMS.sintelHd;
+    const isTmdbFreeflix = sourceProvider === 'freeflix' && Boolean(input.tmdbNumericId);
+    const cleanSourceUrl = isTmdbFreeflix
+      ? input.sourceUrl.trim().slice(0, 1000) || 'freeflix://pending'
+      : isTmdbDirect
+        ? input.sourceUrl.trim().slice(0, 1000) || 'autoflix://pending'
+        : input.sourceUrl.trim().slice(0, 1000) || SAMPLE_STREAMS.sintelHd;
     const startedAt = new Date().toISOString();
     const initialPos = Math.max(0, Math.min(86400, Number(input.initialPosition ?? 0)));
     const initialDur = Math.max(0, Math.min(86400, Number(input.initialDuration ?? 600)));
@@ -2439,14 +2674,19 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // Close the room view immediately so the user never has to press Back
-    setHostedRoomsMap((prev) => {
+    // Close the room view immediately and mark ended across all local maps
+    setHostedRoomsMap((prev) =>
+      prev[roomId] ? { ...prev, [roomId]: { ...prev[roomId], status: 'ended' } } : prev
+    );
+    setPublicRoomsMap((prev) => {
       if (!prev[roomId]) return prev;
-      return {
-        ...prev,
-        [roomId]: { ...prev[roomId], status: 'ended' },
-      };
+      const copy = { ...prev };
+      delete copy[roomId];
+      return copy;
     });
+    setAdmittedRoomsMap((prev) =>
+      prev[roomId] ? { ...prev, [roomId]: { ...prev[roomId], status: 'ended' } } : prev
+    );
     exitRoom();
 
     if (room.status === 'ended') return;
@@ -2486,10 +2726,26 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       }
       await batch.commit();
       setHostedRoomsMap((prev) => {
+        if (!prev[roomId]) return prev;
         const copy = { ...prev };
         delete copy[roomId];
         return copy;
       });
+      setPublicRoomsMap((prev) => {
+        if (!prev[roomId]) return prev;
+        const copy = { ...prev };
+        delete copy[roomId];
+        return copy;
+      });
+      setAdmittedRoomsMap((prev) => {
+        if (!prev[roomId]) return prev;
+        const copy = { ...prev };
+        delete copy[roomId];
+        return copy;
+      });
+      if (room.code && activeRoomCode?.toUpperCase() === room.code.toUpperCase()) {
+        exitRoom();
+      }
     } catch (error) {
       if (!isAbortError(error)) handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}`);
     }
@@ -2506,6 +2762,21 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         if (r.code) batch.delete(doc(db, 'roomCodes', r.code));
       }
       await batch.commit();
+      const ids = new Set(ended.map((r) => r.id));
+      const prune = (prev: Record<string, DocumentData>) => {
+        let changed = false;
+        const copy = { ...prev };
+        ids.forEach((rid) => {
+          if (copy[rid]) {
+            delete copy[rid];
+            changed = true;
+          }
+        });
+        return changed ? copy : prev;
+      };
+      setHostedRoomsMap(prune);
+      setPublicRoomsMap(prune);
+      setAdmittedRoomsMap(prune);
     } catch (error) {
       if (!isAbortError(error)) handleFirestoreError(error, OperationType.DELETE, 'rooms');
     }
@@ -3331,6 +3602,9 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         lang,
         t: getCopy(lang),
         rooms,
+        roomsLoading,
+        roomsError,
+        retryLoadRooms,
         catalog,
         watchlistIds,
         myListItems,

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, Play, Search, Tv, X } from 'lucide-react';
+import { Loader2, Play, RefreshCw, Search, Tv, X } from 'lucide-react';
 import { CATEGORIES } from '../i18n';
 import { STREAMING_PLATFORMS, usePopcorn } from '../store/usePopcornStore';
 import type { CatalogItem, StreamingPlatform } from '../types';
@@ -10,7 +10,17 @@ export function ExploreView({
 }: {
   onSelectCatalogForRoom: (item: CatalogItem) => void;
 }) {
-  const { t, rooms, catalog, searchTmdbCatalog, searchQuery, setSearchQuery } = usePopcorn();
+  const {
+    t,
+    rooms,
+    roomsLoading,
+    roomsError,
+    retryLoadRooms,
+    catalog,
+    searchTmdbCatalog,
+    searchQuery,
+    setSearchQuery,
+  } = usePopcorn();
   const [query, setQuery] = useState(searchQuery);
   const [remoteResults, setRemoteResults] = useState<CatalogItem[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -204,6 +214,23 @@ export function ExploreView({
               {filteredRooms.map((room) => (
                 <RoomCard key={room.id} room={room} />
               ))}
+            </div>
+          ) : roomsLoading && liveRooms.length === 0 ? (
+            <div className="liquid-glass-card rounded-[18px] p-6 flex items-center justify-center gap-2 text-sm text-white/70">
+              <Loader2 className="w-4 h-4 animate-spin text-[#F5DABF]" />
+              <span>Chargement des salles…</span>
+            </div>
+          ) : roomsError && liveRooms.length === 0 ? (
+            <div className="liquid-glass-card rounded-[18px] p-6 text-center space-y-3">
+              <p className="text-sm text-[#F5DABF]">{roomsError}</p>
+              <button
+                type="button"
+                onClick={retryLoadRooms}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold text-white cursor-pointer transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Réessayer</span>
+              </button>
             </div>
           ) : (
             <div className="liquid-glass-card rounded-[18px] p-6 text-center text-sm text-white/70">
