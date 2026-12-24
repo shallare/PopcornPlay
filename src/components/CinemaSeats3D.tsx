@@ -225,12 +225,80 @@ function pickBestSeatedClip(clips: THREE.AnimationClip[]): THREE.AnimationClip |
  * Strips the second overlapping seat from Sketchfab "Red Cinema chair" (57967c721c4e470f9e4026160047c9bc)
  * so every theater seat slot holds one authentic single velvet chair, then measures exact cushion surface.
  */
-function extractSingleSketchfabChair(raw: THREE.Object3D): {
+function createProceduralCinemaChair(): {
   chair: THREE.Object3D;
   cushionTopY: number;
   cushionCenterZ: number;
   chairTopY: number;
 } {
+  const chair = new THREE.Group();
+  const velvetMat = new THREE.MeshStandardMaterial({
+    color: 0x8f1c2b,
+    roughness: 0.72,
+    metalness: 0.08,
+  });
+  const velvetDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x5c111b,
+    roughness: 0.82,
+    metalness: 0.05,
+  });
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: 0x1e181a,
+    roughness: 0.42,
+    metalness: 0.55,
+  });
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xd9b38c,
+    roughness: 0.32,
+    metalness: 0.7,
+  });
+
+  // Base pedestal
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.06, 0.56), frameMat);
+  base.position.set(0, 0.03, 0.02);
+  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.48, 0.42), frameMat);
+  legL.position.set(-0.33, 0.27, 0.02);
+  const legR = legL.clone();
+  legR.position.x = 0.33;
+
+  // Seat cushion
+  const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.54), velvetMat);
+  cushion.position.set(0, 0.41, 0.06);
+  const frontLip = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.62, 16), velvetMat);
+  frontLip.rotation.z = Math.PI / 2;
+  frontLip.position.set(0, 0.41, 0.33);
+
+  // Backrest
+  const back = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.76, 0.12), velvetMat);
+  back.position.set(0, 0.83, -0.22);
+  back.rotation.x = -0.14;
+  const backShell = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.78, 0.04), velvetDarkMat);
+  backShell.position.set(0, 0.83, -0.28);
+  backShell.rotation.x = -0.14;
+  const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.14, 0.13), velvetMat);
+  headrest.position.set(0, 1.21, -0.27);
+  headrest.rotation.x = -0.14;
+
+  // Armrests with subtle warm gold trim
+  const armL = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.07, 0.5), frameMat);
+  armL.position.set(-0.35, 0.61, 0.04);
+  const armR = armL.clone();
+  armR.position.x = 0.35;
+  const trimL = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.015, 0.46), goldMat);
+  trimL.position.set(-0.35, 0.65, 0.05);
+  const trimR = trimL.clone();
+  trimR.position.x = 0.35;
+
+  chair.add(base, legL, legR, cushion, frontLip, back, backShell, headrest, armL, armR, trimL, trimR);
+  return { chair, cushionTopY: 0.48, cushionCenterZ: 0.08, chairTopY: 1.28 };
+}
+
+function extractSingleSketchfabChair(raw: THREE.Object3D): {
+  chair: THREE.Object3D;
+  cushionTopY: number;
+  cushionCenterZ: number;
+  chairTopY: number;
+} | null {
   const toRemove: THREE.Object3D[] = [];
   raw.traverse((obj) => {
     if (/cinema_seat_(?:cushion_2|arm_rest_3|side_3)/i.test(obj.name)) {
@@ -241,6 +309,34 @@ function extractSingleSketchfabChair(raw: THREE.Object3D): {
     obj.parent?.remove(obj);
   }
 
+  raw.traverse((obj) => {
+    obj.visible = true;
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh) {
+      // Avoid wrong frustum culling on Sketchfab GLBs with high node-matrix scale multipliers
+      mesh.frustumCulled = false;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m) continue;
+        m.side = THREE.DoubleSide;
+        const std = m as THREE.MeshStandardMaterial;
+        if (std.isMeshStandardMaterial) {
+          if (std.name?.includes('hard_plastic') && std.color) {
+            // Lift near-black plastic side panels slightly so seats read crisply on dark cinema floor
+            std.color.setHex(0x282024);
+            std.roughness = 0.48;
+            std.metalness = 0.25;
+          }
+          if (std.opacity <= 0.05) {
+            std.opacity = 1;
+            std.transparent = false;
+          }
+          std.needsUpdate = true;
+        }
+      }
+    }
+  });
+
   raw.updateMatrixWorld(true);
   const rawBox = new THREE.Box3().setFromObject(raw);
   const size = new THREE.Vector3();
@@ -248,8 +344,18 @@ function extractSingleSketchfabChair(raw: THREE.Object3D): {
   rawBox.getSize(size);
   rawBox.getCenter(center);
 
+  if (
+    rawBox.isEmpty() ||
+    !Number.isFinite(size.x) ||
+    !Number.isFinite(size.y) ||
+    size.x <= 1e-4 ||
+    size.y <= 1e-4
+  ) {
+    return null;
+  }
+
   // Normalize single chair width to 0.86m (fits cleanly inside 0.98m spacing with zero armrest overlap)
-  const scale = size.x > 0 ? 0.86 / size.x : 1;
+  const scale = 0.86 / size.x;
   raw.scale.setScalar(scale);
   raw.position.set(-center.x * scale, -rawBox.min.y * scale, -center.z * scale);
   raw.updateMatrixWorld(true);
@@ -272,7 +378,7 @@ function extractSingleSketchfabChair(raw: THREE.Object3D): {
     chair: raw,
     cushionTopY,
     cushionCenterZ,
-    chairTopY: normBox.max.y,
+    chairTopY: Math.max(0.9, normBox.max.y),
   };
 }
 
@@ -389,19 +495,32 @@ function SketchfabGlbStage({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.25;
+    renderer.domElement.style.position = 'absolute';
+    renderer.domElement.style.inset = '0';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+
     const scene = new THREE.Scene();
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envTarget.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envTarget = pmrem.fromScene(roomEnv, 0.04);
+      scene.environment = envTarget.texture;
+      roomEnv.dispose();
+      pmrem.dispose();
+    } catch {
+      // Fallback to direct lights only if PMREM shaders fail on mobile/software WebGL
+      envTarget = null;
+    }
 
     const rowsCount = Math.max(1, Math.ceil(totalSeats / perRow));
     const aisleGap = perRow >= 6 ? 0.48 : 0;
@@ -439,11 +558,14 @@ function SketchfabGlbStage({
       controls.update();
     };
 
-    scene.add(new THREE.HemisphereLight(0xfff1dc, 0x1d090d, 1.35));
-    const keyLight = new THREE.DirectionalLight(0xfff4d6, 1.75);
-    keyLight.position.set(3.5, 6.4, 5.0);
+    scene.add(new THREE.HemisphereLight(0xfff4e4, 0x260c11, 1.65));
+    const keyLight = new THREE.DirectionalLight(0xfff6e0, 2.0);
+    keyLight.position.set(3.5, 6.4, 5.4);
     scene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight(0xe22c40, 1.0);
+    const fillLight = new THREE.DirectionalLight(0xf5dabf, 0.9);
+    fillLight.position.set(-3.2, 3.0, 5.5);
+    scene.add(fillLight);
+    const rimLight = new THREE.DirectionalLight(0xe22c40, 1.15);
     rimLight.position.set(-4.0, 3.2, -4.0);
     scene.add(rimLight);
 
@@ -568,11 +690,26 @@ function SketchfabGlbStage({
       }
     }
 
-    // Reuse the shared in-memory GLB cache so switching rooms/tabs renders the 3D chair immediately
+    // Mount crisp 3D velvet cinema chairs immediately so seats are always visible on frame 1
+    const baseChair = createProceduralCinemaChair();
+    cushionTopY = baseChair.cushionTopY;
+    cushionCenterZ = baseChair.cushionCenterZ;
+    chairTopY = baseChair.chairTopY;
+    for (const s of seats) {
+      s.chairSlot.clear();
+      s.chairSlot.add(baseChair.chair.clone(true));
+      s.anchor.y = s.group.position.y + Math.max(1.48, chairTopY + 0.34);
+    }
+
+    // Upgrade to authentic Sketchfab GLB cinema chair once decoded
     loadGlbAsset(SKETCHFAB_SEAT_UID)
       .then((asset) => {
         if (disposed) return;
         const extracted = extractSingleSketchfabChair(asset.scene.clone(true));
+        if (!extracted) {
+          setLoading(false);
+          return;
+        }
         cushionTopY = extracted.cushionTopY;
         cushionCenterZ = extracted.cushionCenterZ;
         chairTopY = extracted.chairTopY;
@@ -586,7 +723,10 @@ function SketchfabGlbStage({
         setLoading(false);
       })
       .catch(() => {
-        if (!disposed) propsRef.current.onFallback();
+        if (!disposed) {
+          setLoading(false);
+          propsRef.current.onFallback();
+        }
       });
 
     const mountThumbnailCard = (slot: SeatSlot, thumbUrl: string, fallbackName: string, isRoundedPhoto: boolean) => {
@@ -765,19 +905,20 @@ function SketchfabGlbStage({
     const ro = new ResizeObserver(resize);
     ro.observe(container);
 
-    const timer = new THREE.Timer();
-    timer.connect(document);
     const proj = new THREE.Vector3();
     let rafId = 0;
+    const startMs = performance.now();
+    let lastMs = startMs;
 
-    const tick = (timestamp?: number) => {
+    const tick = () => {
       if (disposed) return;
       rafId = requestAnimationFrame(tick);
       if (pausedRef.current || document.hidden) return;
 
-      timer.update(timestamp);
-      const delta = Math.min(0.05, timer.getDelta());
-      const elapsed = timer.getElapsed();
+      const nowMs = performance.now();
+      const delta = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) / 1000));
+      const elapsed = (nowMs - startMs) / 1000;
+      lastMs = nowMs;
       controls.update();
 
       const { seatedMap: sMap, speakingMap: spk } = propsRef.current;
@@ -801,7 +942,11 @@ function SketchfabGlbStage({
         }
       }
 
-      renderer.render(scene, camera);
+      try {
+        renderer.render(scene, camera);
+      } catch {
+        // Ignore transient GPU frame error
+      }
 
       badgeRefs.current.forEach((el, seatIdx) => {
         const s = seats[seatIdx];
@@ -822,15 +967,15 @@ function SketchfabGlbStage({
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
-      timer.dispose();
       ro.disconnect();
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('pointerdown', onDown);
       renderer.domElement.removeEventListener('pointermove', onMove);
       renderer.domElement.removeEventListener('pointerup', onUp);
       controls.dispose();
       disposables.forEach((d) => d.dispose());
       avatarTexCache.forEach((t) => t.dispose());
-      envTarget.dispose();
+      envTarget?.dispose();
       renderer.dispose();
     };
   }, [totalSeats, perRow]);

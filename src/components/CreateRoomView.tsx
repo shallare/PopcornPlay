@@ -244,6 +244,10 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
         sourceType = activeSourceOption.sourceType;
         sourceProvider = activeSourceOption.id;
         sourceUrl = activeSourceOption.url;
+      } else if (selectedProvider === 'freeflix') {
+        sourceType = 'stream_url';
+        sourceProvider = 'freeflix';
+        sourceUrl = selectedItem.tmdbNumericId ? 'freeflix://pending' : selectedItem.sampleStreamUrl;
       } else {
         sourceType = 'stream_url';
         sourceProvider = 'direct';
@@ -551,36 +555,85 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
-                  {filteredSources.map((src) => {
-                    const active = selectedProvider === src.id;
-                    const isPrimary = src.id === 'direct';
-                    return (
-                      <button
-                        key={src.id}
-                        type="button"
-                        onClick={() => setSelectedProvider(src.id)}
-                        className={`p-3 rounded-[16px] text-left border transition-all cursor-pointer ${
-                          active
-                            ? 'bg-[#6C151E]/90 border-[#F5DABF]/75 text-white gold-glow'
-                            : 'bg-white/6 border-white/12 text-white/80 hover:bg-white/14 hover:text-white'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-xs font-bold truncate">
-                            {src.shortLabel}
-                          </span>
-                          {src.hostControl !== 'embed' && (
-                            <ShieldCheck className="w-3.5 h-3.5 text-[#5BC98A] shrink-0" />
-                          )}
-                        </div>
-                        <p className="text-[11px] text-white/70 truncate mt-1">
-                          {isPrimary ? 'Video.js · AutoFlix · Anti-pub' : src.quality}
-                        </p>
-                        <p className="text-[10px] text-[#F5DABF]/85 truncate mt-0.5">{src.note}</p>
-                      </button>
-                    );
-                  })}
+                <div className="space-y-3">
+                  {/* Featured PopcornPlay Native Video.js Players */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {filteredSources
+                      .filter((s) => s.id === 'freeflix' || s.id === 'direct' || s.id === 'animesama')
+                      .map((src) => {
+                        const active = selectedProvider === src.id;
+                        const isPremium = src.id === 'freeflix';
+                        return (
+                          <button
+                            key={src.id}
+                            type="button"
+                            onClick={() => setSelectedProvider(src.id)}
+                            className={`p-3.5 rounded-[16px] text-left border transition-all cursor-pointer relative ${
+                              active
+                                ? isPremium
+                                  ? 'bg-gradient-to-br from-[#8A1C28] to-[#521018] border-[#F5DABF] text-white gold-glow'
+                                  : 'bg-[#6C151E]/90 border-[#F5DABF]/80 text-white gold-glow'
+                                : 'bg-white/[0.07] border-white/15 text-white/85 hover:bg-white/[0.13] hover:border-[#F5DABF]/40'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-extrabold tracking-tight truncate">
+                                {src.shortLabel}
+                              </span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#F5DABF]/15 text-[#F5DABF] shrink-0">
+                                {src.quality}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-white/80 mt-1.5 line-clamp-1">
+                              {src.languageLabel}
+                            </p>
+                            <p className="text-[10px] text-white/55 mt-0.5 line-clamp-1">
+                              {src.note}
+                            </p>
+                          </button>
+                        );
+                      })}
+                  </div>
+
+                  {/* External Backup Servers */}
+                  {filteredSources.some(
+                    (s) => s.id !== 'freeflix' && s.id !== 'direct' && s.id !== 'animesama'
+                  ) && (
+                    <div className="pt-2 border-t border-white/10 space-y-2">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-white/50">
+                        Serveurs externes de secours
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                        {filteredSources
+                          .filter((s) => s.id !== 'freeflix' && s.id !== 'direct' && s.id !== 'animesama')
+                          .map((src) => {
+                            const active = selectedProvider === src.id;
+                            return (
+                              <button
+                                key={src.id}
+                                type="button"
+                                onClick={() => setSelectedProvider(src.id)}
+                                className={`p-2.5 rounded-[14px] text-left border transition-all cursor-pointer ${
+                                  active
+                                    ? 'bg-[#6C151E]/85 border-[#F5DABF]/75 text-white'
+                                    : 'bg-white/[0.05] border-white/10 text-white/80 hover:bg-white/[0.12] hover:text-white'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="text-xs font-bold truncate">{src.shortLabel}</span>
+                                  {src.hostControl !== 'embed' && (
+                                    <ShieldCheck className="w-3.5 h-3.5 text-[#5BC98A] shrink-0" />
+                                  )}
+                                </div>
+                                <p className="text-[10px] text-white/60 truncate mt-0.5">
+                                  {src.quality} · {src.languageCategory.toUpperCase()}
+                                </p>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </>

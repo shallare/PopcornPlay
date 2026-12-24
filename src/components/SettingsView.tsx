@@ -35,15 +35,14 @@ import { CharacterAvatar } from './CharacterAvatar';
 import { SketchfabCharacterGallery, SketchfabLiveViewport } from './SketchfabViewport';
 
 const SOURCE_OPTIONS: { id: SourceProvider; label: string; langTag: string }[] = [
-  { id: 'direct', label: 'PopcornPlay MP4 (Video.js)', langTag: 'AutoFlix · Anti-pub · Hôte' },
+  { id: 'freeflix', label: 'PopcornPlay Premium (FreeFlix)', langTag: '1080p MULTI · OpenSubtitles · Hôte' },
+  { id: 'direct', label: 'PopcornPlay MP4 (Video.js)', langTag: 'AutoFlix · Movix · Anti-pub · Hôte' },
   { id: 'animesama', label: 'PopcornPlay Anime', langTag: 'Spécial Animés · VOSTFR / VF' },
-  { id: 'frembed', label: 'Frembed VF / VOSTFR', langTag: 'Français' },
+  { id: 'frembed', label: 'Frembed VF / VOSTFR', langTag: 'Français (frembed.cv)' },
   { id: 'cineflix', label: 'CineFlix FR (25 Serveurs)', langTag: 'Français · Sous-titres FR' },
   { id: 'vidlink', label: 'VidLink FR / Multi', langTag: 'Proxy Anti-pub' },
-  { id: 'cineby', label: 'Cineby HD', langTag: 'Multilingue' },
   { id: 'vidprime', label: 'VidPrime Multi-Serveurs', langTag: 'Autres langues' },
   { id: 'vidsrc', label: 'VidSrc HD', langTag: 'English' },
-  { id: 'vidfast', label: 'VidFast Pro', langTag: 'English · Multi-Sub' },
   { id: 'youtube', label: 'YouTube Sync', langTag: 'Bande-annonce' },
 ];
 

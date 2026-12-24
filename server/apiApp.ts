@@ -16,6 +16,11 @@ import {
   stripTinyPngPrefix,
   validateAutoFlixUrl,
 } from './autoflix.js';
+import {
+  isAllowedSubtitleHost,
+  resolveFreeFlixStream,
+  srtToWebVtt,
+} from './freeflix.js';
 
 if (typeof process.loadEnvFile === 'function') {
   try {
@@ -491,12 +496,7 @@ function buildFallbackWebVtt(langCode: string, title: string): string {
 }
 
 function convertSrtToVtt(srtRaw: string): string {
-  const clean = srtRaw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const converted = clean.replace(
-    /(\d{2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}),(\d{3})/g,
-    '$1.$2 --> $3.$4'
-  );
-  return `WEBVTT\n\n${converted.trim()}\n`;
+  return srtToWebVtt(srtRaw);
 }
 
 async function fetchTmdbImdbId(mediaType: 'movie' | 'tv', id: number): Promise<string | null> {
@@ -1649,8 +1649,9 @@ export function createApiApp() {
             ? 'vf'
             : 'vo';
 
-    const [imdbId, archiveMp4, tmdbYt, animeResolved, autoflixResolved] = await Promise.all([
-      tmdbId ? fetchTmdbImdbId(mediaType, tmdbId) : Promise.resolve(null),
+    const imdbId = tmdbId ? await fetchTmdbImdbId(mediaType, tmdbId) : null;
+
+    const [archiveMp4, tmdbYt, animeResolved, autoflixResolved, freeflixResolved] = await Promise.all([
       !tmdbId ? resolveArchiveMp4(title) : Promise.resolve(null),
       !passedYt && tmdbId ? fetchYoutubeTrailerKey(mediaType, tmdbId, lang) : Promise.resolve(null),
       isAnimeHint && title
@@ -1668,27 +1669,31 @@ export function createApiApp() {
       tmdbId && title
         ? Promise.race([
             resolveAutoFlixStream({
+              tmdbId,
               title,
               type: mediaType,
               season,
               episode,
               lang: preferredAutoFlixLang,
             }).catch(() => null),
-            new Promise<null>((r) => setTimeout(() => r(null), 12000)),
+            new Promise<null>((r) => setTimeout(() => r(null), 10000)),
+          ])
+        : Promise.resolve(null),
+      tmdbId
+        ? Promise.race([
+            resolveFreeFlixStream({
+              tmdbId,
+              imdbId,
+              title,
+              type: mediaType,
+              season,
+              episode,
+              lang: preferredAutoFlixLang,
+            }).catch(() => null),
+            new Promise<null>((r) => setTimeout(() => r(null), 10000)),
           ])
         : Promise.resolve(null),
     ]);
-
-    const cinebySpecId = tmdbId
-      ? mediaType === 'tv'
-        ? `${tmdbId}/${season}/${episode}`
-        : imdbId || String(tmdbId)
-      : null;
-
-    const cinebyHls =
-      cinebySpecId && !(autoflixResolved?.ok && autoflixResolved.stream)
-        ? await resolveCinebyHls(cinebySpecId)
-        : null;
 
     const ytKey = passedYt || tmdbYt || '';
     const fallbackMp4Url = archiveMp4 ?? sampleUrl;
@@ -1706,11 +1711,14 @@ export function createApiApp() {
       return `/api/subtitles/proxy?${qs.toString()}`;
     };
 
-    const subtitleTracks = [
-      { lang: 'fr', label: 'Français', src: buildSubUrl('fr') },
-      { lang: 'en', label: 'English', src: buildSubUrl('en') },
-      { lang: 'es', label: 'Español', src: buildSubUrl('es') },
-    ];
+    const subtitleTracks =
+      freeflixResolved?.subtitleTracks && freeflixResolved.subtitleTracks.length > 0
+        ? freeflixResolved.subtitleTracks
+        : [
+            { lang: 'fr', label: 'Français', src: buildSubUrl('fr') },
+            { lang: 'en', label: 'English', src: buildSubUrl('en') },
+            { lang: 'es', label: 'Español', src: buildSubUrl('es') },
+          ];
 
     const mp4Qualities = [
       { label: '1080p', url: fallbackMp4Url },
@@ -1718,23 +1726,17 @@ export function createApiApp() {
       { label: '480p', url: SAMPLE_STREAMS[5] ?? fallbackMp4Url },
     ];
 
-    // Fixed Cineby URL format (series use /embed/{tmdbId}/{season}/{episode} without /tv/)
-    const cinebyEmbedUrl =
-      mediaType === 'tv'
-        ? `https://player.cineby.red/embed/${tmdbId}/${season}/${episode}`
-        : `https://player.cineby.red/embed/${encodeURIComponent(imdbId || String(tmdbId))}`;
-
-    // CineFlix FR embed (French UI, French subtitles, PopcornPlay crimson accent, no CineFlix logo/title, postMessage host sync)
+    // CineFlix FR embed (HTTP 200 verified, French UI, French subtitles, postMessage host sync)
     const cineflixEmbedUrl =
       mediaType === 'tv'
         ? `https://cineflix.click/embed/tv/${tmdbId}/${season}/${episode}?lang=fr&audio=fr&sub=fr&logo=0&title=0&color=6C151E&episodes=1&autoskip=1`
         : `https://cineflix.click/embed/movie/${tmdbId}?lang=fr&audio=fr&sub=fr&logo=0&title=0&color=6C151E&autoskip=1`;
 
-    // Direct Frembed VF / VOSTFR embed (avoids 302/308 redirects)
+    // Direct Frembed VF / VOSTFR embed (updated domain frembed.cv, avoids dead frembed.rest redirect)
     const frembedEmbedUrl =
       mediaType === 'tv'
-        ? `https://frembed.rest/embed/serie/${tmdbId}?sa=${season}&epi=${episode}`
-        : `https://frembed.rest/embed/movie/${tmdbId}`;
+        ? `https://frembed.cv/embed/serie/${tmdbId}?sa=${season}&epi=${episode}`
+        : `https://frembed.cv/embed/movie/${tmdbId}`;
 
     // Internal VidLink AdBlock + Playback Bridge Proxy
     const vidlinkProxyUrl =
@@ -1758,7 +1760,7 @@ export function createApiApp() {
       subtitleTracks?: { lang: string; label: string; src: string }[];
     };
 
-    // Single unified primary PopcornPlay MP4 player (AutoFlix-CLI + Video.js HTML5/JS)
+    // Single unified primary PopcornPlay MP4 player (AutoFlix-CLI + Movix + Video.js HTML5/JS)
     const primaryPopcornSource: SourceOption =
       autoflixResolved?.ok && autoflixResolved.stream
         ? {
@@ -1786,19 +1788,73 @@ export function createApiApp() {
             ],
             subtitleTracks,
           }
-        : cinebyHls
+        : !tmdbId
           ? {
               id: 'direct',
               label: 'PopcornPlay MP4 (Video.js · Contrôle Hôte)',
               shortLabel: 'PopcornPlay MP4',
               sourceType: 'stream_url',
-              url: cinebyHls.url,
+              url: fallbackMp4Url,
               hostControl: 'full',
-              quality: `${cinebyHls.qualities[0]?.label || '1080p'} HD`,
-              note: 'Lecteur Video.js PopcornPlay · Qualité, sous-titres FR/EN/ES & synchro Hôte sans pub',
+              quality: '1080p MP4',
+              note: 'Lecteur Video.js HTML5 PopcornPlay · Pistes VTT & Synchro exacte sans pub',
               languageCategory: 'multi',
-              languageLabel: 'Multilingue (Sous-titres FR / EN / ES)',
-              qualities: cinebyHls.qualities,
+              languageLabel: 'Multilingue (FR / EN / ES)',
+              qualities: mp4Qualities,
+              audioLanguages: [
+                { code: 'fr', label: 'Français (VF)' },
+                { code: 'en', label: 'English (VO)' },
+                { code: 'es', label: 'Español' },
+              ],
+              subtitleTracks,
+            }
+          : {
+              id: 'direct',
+              label: 'PopcornPlay MP4 (Video.js · AutoFlix)',
+              shortLabel: 'PopcornPlay MP4',
+              sourceType: 'stream_url',
+              url: 'autoflix://pending',
+              hostControl: 'full',
+              quality: '1080p HD',
+              note: 'Lecteur Video.js HTML5 PopcornPlay · Movix / French-Stream / Coflix & contrôle Hôte',
+              languageCategory: 'multi',
+              languageLabel: 'Français & VO · Video.js / AutoFlix',
+              audioLanguages: [
+                { code: 'fr', label: 'Français (VF / ST)' },
+                { code: 'en', label: 'English (VO)' },
+                { code: 'es', label: 'Español' },
+              ],
+              subtitleTracks,
+            };
+
+    const sources: SourceOption[] = [primaryPopcornSource];
+
+    // PopcornPlay Premium (FreeFlix-CLI inspired: PurStream 1080p MULTI HLS + OpenSubtitles Stremio v3)
+    if (tmdbId) {
+      const premiumOption: SourceOption =
+        freeflixResolved?.ok && freeflixResolved.stream
+          ? {
+              id: 'freeflix',
+              label: `PopcornPlay Premium (FreeFlix · ${freeflixResolved.stream.lang})`,
+              shortLabel: 'PopcornPlay Premium',
+              sourceType: 'stream_url',
+              url: freeflixResolved.stream.proxiedUrl,
+              hostControl: 'full',
+              quality: freeflixResolved.stream.quality,
+              note: freeflixResolved.stream.multiAudio
+                ? 'FreeFlix · 1080p MULTI (FR/EN) + sous-titres OpenSubtitles · Contrôle Hôte'
+                : `FreeFlix (${freeflixResolved.stream.provider} · ${freeflixResolved.stream.playerName}) + OpenSubtitles`,
+              languageCategory: 'multi',
+              languageLabel: freeflixResolved.stream.multiAudio
+                ? 'MULTI (FR / EN) · FreeFlix + OpenSubtitles'
+                : `${freeflixResolved.stream.lang} · FreeFlix + OpenSubtitles`,
+              qualities: [
+                { label: freeflixResolved.stream.quality, url: freeflixResolved.stream.proxiedUrl },
+                ...(freeflixResolved.alternatives ?? []).map((alt) => ({
+                  label: `${alt.playerName} (${alt.lang})`,
+                  url: alt.proxiedUrl,
+                })),
+              ],
               audioLanguages: [
                 { code: 'fr', label: 'Français (VF / ST)' },
                 { code: 'en', label: 'English (VO)' },
@@ -1806,46 +1862,30 @@ export function createApiApp() {
               ],
               subtitleTracks,
             }
-          : !tmdbId
-            ? {
-                id: 'direct',
-                label: 'PopcornPlay MP4 (Video.js · Contrôle Hôte)',
-                shortLabel: 'PopcornPlay MP4',
-                sourceType: 'stream_url',
-                url: fallbackMp4Url,
-                hostControl: 'full',
-                quality: '1080p MP4',
-                note: 'Lecteur Video.js HTML5 PopcornPlay · Pistes VTT & Synchro exacte sans pub',
-                languageCategory: 'multi',
-                languageLabel: 'Multilingue (FR / EN / ES)',
-                qualities: mp4Qualities,
-                audioLanguages: [
-                  { code: 'fr', label: 'Français (VF)' },
-                  { code: 'en', label: 'English (VO)' },
-                  { code: 'es', label: 'Español' },
-                ],
-                subtitleTracks,
-              }
-            : {
-                id: 'direct',
-                label: 'PopcornPlay MP4 (Video.js · AutoFlix)',
-                shortLabel: 'PopcornPlay MP4',
-                sourceType: 'stream_url',
-                url: 'autoflix://pending',
-                hostControl: 'full',
-                quality: '1080p HD',
-                note: 'Lecteur Video.js HTML5 PopcornPlay · Résolution directe AutoFlix & contrôle Hôte',
-                languageCategory: 'multi',
-                languageLabel: 'Français & VO · Video.js / AutoFlix',
-                audioLanguages: [
-                  { code: 'fr', label: 'Français (VF / ST)' },
-                  { code: 'en', label: 'English (VO)' },
-                  { code: 'es', label: 'Español' },
-                ],
-                subtitleTracks,
-              };
-
-    const sources: SourceOption[] = [primaryPopcornSource];
+          : {
+              id: 'freeflix',
+              label: 'PopcornPlay Premium (FreeFlix · Multi + OpenSubtitles)',
+              shortLabel: 'PopcornPlay Premium',
+              sourceType: 'stream_url',
+              url: 'freeflix://pending',
+              hostControl: 'full',
+              quality: '1080p MULTI',
+              note: 'FreeFlix · Flux 1080p multi-audio + sous-titres OpenSubtitles · Contrôle Hôte',
+              languageCategory: 'multi',
+              languageLabel: 'MULTI (FR / EN) · FreeFlix',
+              audioLanguages: [
+                { code: 'fr', label: 'Français (VF / ST)' },
+                { code: 'en', label: 'English (VO)' },
+                { code: 'es', label: 'Español' },
+              ],
+              subtitleTracks,
+            };
+      if (freeflixResolved?.ok && freeflixResolved.stream?.multiAudio) {
+        sources.unshift(premiumOption);
+      } else {
+        sources.push(premiumOption);
+      }
+    }
 
     if (animeResolved?.ok && animeResolved.stream) {
       const st = animeResolved.stream;
@@ -1878,7 +1918,7 @@ export function createApiApp() {
           url: frembedEmbedUrl,
           hostControl: 'embed',
           quality: '1080p VF',
-          note: 'Serveurs VF & VOSTFR dédiés · Catalogue français complet',
+          note: 'Domaine direct frembed.cv · Serveurs VF & VOSTFR dédiés',
           languageCategory: 'fr',
           languageLabel: 'Français (VF / VOSTFR)',
         },
@@ -1890,7 +1930,7 @@ export function createApiApp() {
           url: cineflixEmbedUrl,
           hostControl: 'full',
           quality: '1080p / 4K',
-          note: '25 serveurs auto · Menus FR, sous-titres OpenSubtitles FR & synchro Hôte',
+          note: '25 serveurs auto · Menus FR, sous-titres FR & synchro Hôte',
           languageCategory: 'fr',
           languageLabel: 'Français (Interface & Sous-titres FR)',
         },
@@ -1905,26 +1945,7 @@ export function createApiApp() {
           note: 'Proxy interne PopcornPlay · Bloqueur de pub & contrôle Hôte intégré',
           languageCategory: 'fr',
           languageLabel: 'Français / Multilingue',
-        }
-      );
-
-      // Only expose Cineby when the HLS backend stream was actually verified live (prevents Play button hangs)
-      if (cinebyHls) {
-        sources.push({
-          id: 'cineby',
-          label: 'Cineby / OnlyFlix Player (Vérifié)',
-          shortLabel: 'Cineby HD',
-          sourceType: 'embed_url',
-          url: cinebyEmbedUrl,
-          hostControl: 'embed',
-          quality: '1080p HD',
-          note: 'Lecteur Cineby vérifié disponible pour ce titre',
-          languageCategory: 'multi',
-          languageLabel: 'Multilingue · Cineby',
-        });
-      }
-
-      sources.push(
+        },
         {
           id: 'vidprime',
           label: 'VidPrime Multi-Serveurs (International)',
@@ -1936,7 +1957,7 @@ export function createApiApp() {
               : `https://vidprime.top/movie/${tmdbId}`,
           hostControl: 'embed',
           quality: '1080p HD',
-          note: 'Serveurs internationaux haute disponibilité · Sans sandbox ni captcha',
+          note: 'Serveurs internationaux haute disponibilité · Vérifié HTTP 200',
           languageCategory: 'other',
           languageLabel: 'Autres langues · Multi',
         },
@@ -1951,24 +1972,9 @@ export function createApiApp() {
               : `https://vidsrc.sh/embed/movie/${tmdbId}/`,
           hostControl: 'embed',
           quality: '1080p HD',
-          note: 'Lecteur direct VidSrc · Sans blocage sandbox',
+          note: 'Lecteur direct VidSrc · English HD vérifié HTTP 200',
           languageCategory: 'en',
           languageLabel: 'English HD',
-        },
-        {
-          id: 'vidfast',
-          label: 'VidFast Pro (English & Multi-Sub)',
-          shortLabel: 'VidFast',
-          sourceType: 'embed_url',
-          url:
-            mediaType === 'tv'
-              ? `https://vidfast.pro/tv/${tmdbId}/${season}/${episode}`
-              : `https://vidfast.pro/movie/${tmdbId}`,
-          hostControl: 'embed',
-          quality: '1080p HD',
-          note: 'Lecteur anglais rapide · Sans blocage sandbox',
-          languageCategory: 'en',
-          languageLabel: 'English · Multi-Sub',
         }
       );
     }
@@ -2666,6 +2672,8 @@ export function createApiApp() {
 
   app.get('/api/autoflix/resolve', async (req, res) => {
     const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 120) : '';
+    const tmdbRaw = typeof req.query.tmdbId === 'string' ? Number.parseInt(req.query.tmdbId, 10) : NaN;
+    const tmdbId = Number.isFinite(tmdbRaw) && tmdbRaw > 0 ? tmdbRaw : undefined;
     const type: 'movie' | 'tv' = req.query.type === 'tv' ? 'tv' : 'movie';
     const seasonRaw = typeof req.query.season === 'string' ? Number.parseInt(req.query.season, 10) : 1;
     const episodeRaw = typeof req.query.episode === 'string' ? Number.parseInt(req.query.episode, 10) : 1;
@@ -2673,12 +2681,13 @@ export function createApiApp() {
     const lang: 'vf' | 'vostfr' | 'vo' =
       langRaw === 'vostfr' ? 'vostfr' : langRaw === 'vo' || langRaw === 'en' ? 'vo' : 'vf';
 
-    if (!title) {
-      res.status(400).json({ ok: false, error: 'Paramètre title manquant.' });
+    if (!title && !tmdbId) {
+      res.status(400).json({ ok: false, error: 'Paramètre title ou tmdbId manquant.' });
       return;
     }
     try {
       const data = await resolveAutoFlixStream({
+        tmdbId,
         title,
         type,
         season: Number.isFinite(seasonRaw) ? seasonRaw : 1,
@@ -2688,6 +2697,69 @@ export function createApiApp() {
       res.status(data.ok ? 200 : 404).json(data);
     } catch {
       res.status(502).json({ ok: false, error: 'Erreur lors de la résolution AutoFlix.' });
+    }
+  });
+
+  app.get('/api/freeflix/resolve', async (req, res) => {
+    const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 120) : '';
+    const tmdbRaw = typeof req.query.tmdbId === 'string' ? Number.parseInt(req.query.tmdbId, 10) : NaN;
+    const tmdbId = Number.isFinite(tmdbRaw) && tmdbRaw > 0 ? tmdbRaw : undefined;
+    const type: 'movie' | 'tv' = req.query.type === 'tv' ? 'tv' : 'movie';
+    const seasonRaw = typeof req.query.season === 'string' ? Number.parseInt(req.query.season, 10) : 1;
+    const episodeRaw = typeof req.query.episode === 'string' ? Number.parseInt(req.query.episode, 10) : 1;
+    const langRaw = typeof req.query.lang === 'string' ? req.query.lang.trim().toLowerCase() : 'vf';
+    const lang: 'vf' | 'vostfr' | 'vo' =
+      langRaw === 'vostfr' ? 'vostfr' : langRaw === 'vo' || langRaw === 'en' ? 'vo' : 'vf';
+
+    if (!title && !tmdbId) {
+      res.status(400).json({ ok: false, error: 'Paramètre title ou tmdbId manquant.' });
+      return;
+    }
+    try {
+      const imdbId = tmdbId ? await fetchTmdbImdbId(type, tmdbId).catch(() => null) : null;
+      const data = await resolveFreeFlixStream({
+        tmdbId,
+        imdbId,
+        title,
+        type,
+        season: Number.isFinite(seasonRaw) ? seasonRaw : 1,
+        episode: Number.isFinite(episodeRaw) ? episodeRaw : 1,
+        lang,
+      });
+      res.status(data.ok ? 200 : 404).json(data);
+    } catch {
+      res.status(502).json({ ok: false, error: 'Erreur lors de la résolution PopcornPlay Premium.' });
+    }
+  });
+
+  app.get('/api/freeflix/sub', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isAllowedSubtitleHost(rawUrl)) {
+      res.status(403).type('text/plain').send('Subtitle URL not allowed.');
+      return;
+    }
+    const valid = await validateAutoFlixUrl(rawUrl);
+    if (!valid) {
+      res.status(403).type('text/plain').send('Subtitle URL not allowed.');
+      return;
+    }
+    try {
+      const { response } = await fetchWithSafeRedirects(valid.toString(), {
+        headers: { Accept: 'text/plain,text/vtt,*/*' },
+        timeoutMs: 8000,
+      });
+      if (!response.ok) {
+        res.status(502).end();
+        return;
+      }
+      const text = await response.text();
+      res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(srtToWebVtt(text));
+    } catch {
+      res.status(502).end();
     }
   });
 
@@ -2742,6 +2814,20 @@ export function createApiApp() {
 
       if (!response.ok) {
         res.status(response.status === 404 || response.status === 410 ? response.status : 502).end();
+        return;
+      }
+
+      const looksLikeSubtitle =
+        /\.vtt(\?|$)/i.test(finalUrl) ||
+        /\.srt(\?|$)/i.test(finalUrl) ||
+        contentType.includes('text/vtt') ||
+        contentType.includes('subrip');
+
+      if (looksLikeSubtitle) {
+        const subText = await response.text();
+        res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=1800');
+        res.status(200).send(srtToWebVtt(subText));
         return;
       }
 

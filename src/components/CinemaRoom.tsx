@@ -136,6 +136,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const [fallbackFullscreen, setFallbackFullscreen] = useState(false);
   const [resolvedSources, setResolvedSources] = useState<ResolvedSourceOption[]>([]);
   const [sourcePanelOpen, setSourcePanelOpen] = useState(false);
+  const [sourceLangFilter, setSourceLangFilter] = useState<'all' | 'fr' | 'en' | 'other'>('all');
   const [playerPrefsOpen, setPlayerPrefsOpen] = useState(false);
   const [episodePanelOpen, setEpisodePanelOpen] = useState(false);
   const [roomMenuOpen, setRoomMenuOpen] = useState(false);
@@ -153,6 +154,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   );
   const [resolvingAnime, setResolvingAnime] = useState(false);
   const [resolvingPopcornMp4, setResolvingPopcornMp4] = useState(false);
+  const [resolvingPopcornPremium, setResolvingPopcornPremium] = useState(false);
   const [popcornMp4Error, setPopcornMp4Error] = useState<string | null>(null);
   const autoResolveAttemptedRef = useRef<string | null>(null);
   const failedStreamUrlsRef = useRef<Set<string>>(new Set());
@@ -1095,8 +1097,10 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const providerDisplayName =
     normalizedRoomProvider === 'animesama'
       ? `PopcornPlay Anime (${animeVersion.toUpperCase()})`
-      : resolvedSources.find((s) => s.id === normalizedRoomProvider)?.shortLabel ||
-        (normalizedRoomProvider === 'direct' ? 'PopcornPlay MP4' : normalizedRoomProvider?.toUpperCase() || 'EMBED');
+      : normalizedRoomProvider === 'freeflix'
+        ? 'PopcornPlay Premium'
+        : resolvedSources.find((s) => s.id === normalizedRoomProvider)?.shortLabel ||
+          (normalizedRoomProvider === 'direct' ? 'PopcornPlay MP4' : normalizedRoomProvider?.toUpperCase() || 'EMBED');
 
   const isAnimeRoom = Boolean(
     room &&
@@ -1187,6 +1191,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
       setResolvingPopcornMp4(true);
       setPopcornMp4Error(null);
       try {
+        const tmdbNumericId = room.tmdb_numeric_id ?? catalogMatch?.tmdbNumericId;
         const qs = new URLSearchParams({
           title: room.title,
           type: (room.content_type ?? catalogMatch?.contentType) === 'tv' ? 'tv' : 'movie',
@@ -1194,6 +1199,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           episode: String(Math.max(1, Math.round(room.episode ?? 1))),
           lang: targetLang,
         });
+        if (tmdbNumericId) qs.set('tmdbId', String(tmdbNumericId));
         const resp = await fetch(`/api/autoflix/resolve?${qs.toString()}`);
         const data = (await resp.json().catch(() => null)) as {
           ok?: boolean;
@@ -1236,33 +1242,125 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         setResolvingPopcornMp4(false);
       }
     },
-    [room, isController, resolvingPopcornMp4, catalogMatch?.contentType, isPlaying, updateRoomSource]
+    [room, isController, resolvingPopcornMp4, catalogMatch?.contentType, catalogMatch?.tmdbNumericId, isPlaying, updateRoomSource]
   );
 
-  // Automatically resolve legacy CineFlix, sample trailer, or empty PopcornPlay MP4 rooms into real Video.js + AutoFlix
+  const handleActivatePopcornPremium = useCallback(
+    async (targetLang: 'vf' | 'vostfr' | 'vo' = 'vf') => {
+      if (!room || !isController || resolvingPopcornPremium) return;
+      setResolvingPopcornPremium(true);
+      setPopcornMp4Error(null);
+      try {
+        const tmdbNumericId = room.tmdb_numeric_id ?? catalogMatch?.tmdbNumericId;
+        const qs = new URLSearchParams({
+          title: room.title,
+          type: (room.content_type ?? catalogMatch?.contentType) === 'tv' ? 'tv' : 'movie',
+          season: String(Math.max(1, Math.round(room.season ?? 1))),
+          episode: String(Math.max(1, Math.round(room.episode ?? 1))),
+          lang: targetLang,
+        });
+        if (tmdbNumericId) qs.set('tmdbId', String(tmdbNumericId));
+        const resp = await fetch(`/api/freeflix/resolve?${qs.toString()}`);
+        const data = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          provider?: string;
+          stream?: { proxiedUrl: string; playerName: string; lang: string; quality: string; multiAudio?: boolean } | null;
+          subtitleTracks?: { lang: string; label: string; src: string }[];
+          error?: string;
+        } | null;
+        if (!resp.ok || !data?.ok || !data.stream?.proxiedUrl) {
+          const errMsg = data?.error || 'Flux PopcornPlay Premium indisponible pour ce titre.';
+          setPopcornMp4Error(errMsg);
+          showToast(errMsg);
+          return;
+        }
+        failedStreamUrlsRef.current.delete(data.stream.proxiedUrl);
+        if (data.subtitleTracks && data.subtitleTracks.length > 0) {
+          setResolvedSources((prev) =>
+            prev.map((s) =>
+              s.id === 'freeflix'
+                ? { ...s, url: data.stream!.proxiedUrl, subtitleTracks: data.subtitleTracks }
+                : s
+            )
+          );
+        }
+        const curTime = videoRef.current?.currentTime || playbackPosRef.current || 0;
+        if (curTime > 1) {
+          pendingQualitySeekRef.current = { time: curTime, shouldPlay: isPlaying };
+        }
+        initializedVideoUrlRef.current = null;
+        await updateRoomSource(room.id, 'stream_url', data.stream.proxiedUrl, 'freeflix');
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'source:change',
+              roomCode: room.code,
+              source: {
+                sourceType: 'stream_url',
+                sourceProvider: 'freeflix',
+                sourceUrl: data.stream.proxiedUrl,
+              },
+            })
+          );
+        }
+        showToast(
+          `PopcornPlay Premium (${data.stream.multiAudio ? 'MULTI FR/EN' : data.stream.lang} · ${data.stream.quality})`
+        );
+      } catch {
+        const errMsg = 'PopcornPlay Premium temporairement indisponible.';
+        setPopcornMp4Error(errMsg);
+        showToast(errMsg);
+      } finally {
+        setResolvingPopcornPremium(false);
+      }
+    },
+    [room, isController, resolvingPopcornPremium, catalogMatch?.contentType, catalogMatch?.tmdbNumericId, isPlaying, updateRoomSource]
+  );
+
+  // Automatically resolve legacy CineFlix, sample trailer, or pending PopcornPlay MP4 / Premium rooms
   const isTmdbRoom = Boolean(room?.tmdb_numeric_id ?? catalogMatch?.tmdbNumericId);
   const isLegacySampleUrl = Boolean(
     isTmdbRoom &&
       room?.source_url &&
       /sintel_trailer|BigBuckBunny|big_buck_bunny|ElephantsDream/i.test(room.source_url)
   );
-  const needsAutoFlixResolve = Boolean(
+  const needsPremiumResolve = Boolean(
     room &&
-      (normalizedRoomProvider === 'direct' || !normalizedRoomProvider) &&
-      ((room.source_type === 'embed_url' && room.source_url.includes('cineflix.click')) ||
-        (room.source_type === 'stream_url' &&
-          (!room.source_url.trim() ||
-            room.source_url === 'autoflix://pending' ||
-            isLegacySampleUrl)))
+      normalizedRoomProvider === 'freeflix' &&
+      room.source_type === 'stream_url' &&
+      (!room.source_url.trim() || room.source_url === 'freeflix://pending')
+  );
+  const needsAutoFlixResolve = Boolean(
+    needsPremiumResolve ||
+      (room &&
+        (normalizedRoomProvider === 'direct' || !normalizedRoomProvider) &&
+        ((room.source_type === 'embed_url' && room.source_url.includes('cineflix.click')) ||
+          (room.source_type === 'stream_url' &&
+            (!room.source_url.trim() ||
+              room.source_url === 'autoflix://pending' ||
+              isLegacySampleUrl))))
   );
 
   useEffect(() => {
-    if (!room || !needsAutoFlixResolve || !isController || resolvingPopcornMp4) return;
-    const key = `${room.id}:${room.season ?? 1}:${room.episode ?? 1}:${room.title}`;
+    if (!room || !needsAutoFlixResolve || !isController || resolvingPopcornMp4 || resolvingPopcornPremium) return;
+    const mode = needsPremiumResolve ? 'premium' : 'mp4';
+    const key = `${mode}:${room.id}:${room.season ?? 1}:${room.episode ?? 1}:${room.title}`;
     if (autoResolveAttemptedRef.current === key) return;
     autoResolveAttemptedRef.current = key;
-    void handleActivateAutoFlix(selectedAudioLang === 'fr' ? 'vf' : 'vo');
-  }, [room, needsAutoFlixResolve, isController, resolvingPopcornMp4, selectedAudioLang, handleActivateAutoFlix]);
+    const lang = selectedAudioLang === 'fr' ? 'vf' : 'vo';
+    if (needsPremiumResolve) void handleActivatePopcornPremium(lang);
+    else void handleActivateAutoFlix(lang);
+  }, [
+    room,
+    needsAutoFlixResolve,
+    needsPremiumResolve,
+    isController,
+    resolvingPopcornMp4,
+    resolvingPopcornPremium,
+    selectedAudioLang,
+    handleActivateAutoFlix,
+    handleActivatePopcornPremium,
+  ]);
 
   const handleSwitchEpisode = useCallback(
     async (targetSeason: number, targetEpisode: number) => {
@@ -1855,14 +1953,14 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                     </button>
                   )}
 
-                  {(isController || isAdmin) && (
+                  {(actualIsHost || isAdmin) && (
                     <>
                       <div className="my-1 border-t border-white/10" />
                       <button
                         type="button"
                         onClick={() => {
                           setRoomMenuOpen(false);
-                          endRoom(room.id);
+                          void endRoom(room.id);
                         }}
                         className="w-full px-3 py-2.5 rounded-xl hover:bg-rose-500/20 flex items-center gap-2.5 text-left text-rose-300 font-semibold cursor-pointer"
                       >
@@ -1988,11 +2086,13 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                                   type="button"
                                   onClick={() => {
                                     autoResolveAttemptedRef.current = null;
-                                    void handleActivateAutoFlix(selectedAudioLang === 'fr' ? 'vf' : 'vo');
+                                    const lang = selectedAudioLang === 'fr' ? 'vf' : 'vo';
+                                    if (needsPremiumResolve) void handleActivatePopcornPremium(lang);
+                                    else void handleActivateAutoFlix(lang);
                                   }}
                                   className="px-4 py-2 rounded-full bg-[#6C151E] hover:brightness-110 border border-[#F5DABF]/45 text-[#F5DABF] text-xs font-bold cursor-pointer"
                                 >
-                                  Réessayer PopcornPlay MP4
+                                  {needsPremiumResolve ? 'Réessayer PopcornPlay Premium' : 'Réessayer PopcornPlay MP4'}
                                 </button>
                                 <button
                                   type="button"
@@ -2008,7 +2108,9 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                           <>
                             <Loader2 className="w-7 h-7 text-[#F5DABF] animate-spin" />
                             <p className="text-xs font-semibold text-[#F5DABF]">
-                              Chargement du lecteur PopcornPlay MP4…
+                              {needsPremiumResolve
+                                ? 'Chargement de PopcornPlay Premium…'
+                                : 'Chargement du lecteur PopcornPlay MP4…'}
                             </p>
                           </>
                         )}
@@ -2469,105 +2571,275 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                       </div>
                     )}
 
-                    {/* Host Quick Streaming Provider Switcher Grouped by Language */}
-                    {sourcePanelOpen && isController && (resolvedSources.length > 0 || isAnimeRoom) && (
-                      <div className="pt-2 border-t border-white/10 space-y-2 max-h-[30vh] overflow-y-auto no-scrollbar">
-                        {/* Dedicated PopcornPlay Anime Bar (VOSTFR / VF) */}
-                        <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-white/10">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#F5DABF] min-w-[66px]">
-                            Anime
-                          </span>
-                          {(['vostfr', 'vf'] as const).map((ver) => {
-                            const active = normalizedRoomProvider === 'animesama' && animeVersion === ver;
-                            return (
-                              <button
-                                key={ver}
-                                type="button"
-                                disabled={resolvingAnime}
-                                onClick={() => void handleActivatePopcornAnime(ver)}
-                                className={`px-3 py-1.5 sm:px-2.5 sm:py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-60 ${
-                                  active
-                                    ? 'bg-[#F5DABF] text-[#1C1410] shadow'
-                                    : isAnimeRoom
-                                      ? 'bg-[#6C151E]/85 text-[#F5DABF] border border-[#F5DABF]/40 hover:bg-[#6C151E]'
-                                      : 'bg-white/10 text-white/85 hover:bg-white/20 hover:text-white'
-                                }`}
-                              >
-                                {resolvingAnime && <Loader2 className="w-3 h-3 animate-spin" />}
-                                <span>PopcornPlay Anime {ver.toUpperCase()}</span>
-                              </button>
+                    {/* Redesigned Structured Sources Picker UI/UX */}
+                    {sourcePanelOpen && isController && (resolvedSources.length > 0 || isAnimeRoom) && (() => {
+                      const premiumSrc = resolvedSources.find((s) => s.id === 'freeflix');
+                      const mp4Src = resolvedSources.find((s) => s.id === 'direct');
+                      const externalSources = resolvedSources.filter(
+                        (s) => s.id !== 'freeflix' && s.id !== 'direct' && s.id !== 'animesama'
+                      );
+                      const filteredExternal =
+                        sourceLangFilter === 'all'
+                          ? externalSources
+                          : externalSources.filter((s) =>
+                              sourceLangFilter === 'other'
+                                ? s.languageCategory === 'other' || s.languageCategory === 'multi'
+                                : s.languageCategory === sourceLangFilter
                             );
-                          })}
-                        </div>
-                        {(
-                          [
-                            { key: 'multi', label: 'Multilingue' },
-                            { key: 'fr', label: 'Français' },
-                            { key: 'en', label: 'English' },
-                            { key: 'other', label: 'Autres' },
-                          ] as const
-                        ).map((grp) => {
-                          const groupSources = resolvedSources.filter((s) => s.languageCategory === grp.key);
-                          if (groupSources.length === 0) return null;
-                          return (
-                            <div key={grp.key} className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-white/55 min-w-[66px]">
-                                {grp.label}
-                              </span>
-                              {groupSources.map((src) => {
-                                const active = normalizedRoomProvider
-                                  ? normalizedRoomProvider === src.id
-                                  : room.source_url === src.url && room.source_type === src.sourceType;
-                                return (
-                                  <button
-                                    key={src.id}
-                                    onClick={() => {
-                                      if (
-                                        src.id === 'direct' &&
-                                        (src.sourceType !== 'stream_url' ||
-                                          !src.url.trim() ||
-                                          src.url === 'autoflix://pending') &&
-                                        isController
-                                      ) {
-                                        autoResolveAttemptedRef.current = null;
-                                        void handleActivateAutoFlix(selectedAudioLang === 'fr' ? 'vf' : 'vo');
-                                        return;
-                                      }
-                                      updateRoomSource(room.id, src.sourceType, src.url, src.id);
-                                      if (wsRef.current?.readyState === WebSocket.OPEN) {
-                                        wsRef.current.send(
-                                          JSON.stringify({
-                                            type: 'source:change',
-                                            roomCode: room.code,
-                                            source: {
-                                              sourceType: src.sourceType,
-                                              sourceProvider: src.id,
-                                              sourceUrl: src.url,
-                                            },
-                                          })
-                                        );
-                                      }
-                                      showToast(`Source activée : ${src.shortLabel}`);
-                                    }}
-                                    title={src.note}
-                                    className={`px-3 py-1.5 sm:px-2.5 sm:py-1 rounded-full text-[11px] font-semibold transition-all cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
-                                      active
-                                        ? 'bg-[#6C151E] text-[#F5DABF] border border-[#F5DABF]/50'
-                                        : 'bg-white/10 text-white/80 hover:bg-white/20 hover:text-white'
-                                    }`}
-                                  >
-                                    <span>{src.shortLabel}</span>
-                                    {src.hostControl === 'full' && (
-                                      <span className="text-[9px] px-1 rounded bg-[#5BC98A]/25 text-[#5BC98A]">Hôte</span>
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
+                      const selectSource = (src: ResolvedSourceOption) => {
+                        if (src.id === 'freeflix' && isController) {
+                          if (
+                            src.sourceType !== 'stream_url' ||
+                            !src.url.trim() ||
+                            src.url === 'freeflix://pending'
+                          ) {
+                            autoResolveAttemptedRef.current = null;
+                            void handleActivatePopcornPremium(selectedAudioLang === 'fr' ? 'vf' : 'vo');
+                            return;
+                          }
+                        }
+                        if (
+                          src.id === 'direct' &&
+                          (src.sourceType !== 'stream_url' ||
+                            !src.url.trim() ||
+                            src.url === 'autoflix://pending') &&
+                          isController
+                        ) {
+                          autoResolveAttemptedRef.current = null;
+                          void handleActivateAutoFlix(selectedAudioLang === 'fr' ? 'vf' : 'vo');
+                          return;
+                        }
+                        updateRoomSource(room.id, src.sourceType, src.url, src.id);
+                        if (wsRef.current?.readyState === WebSocket.OPEN) {
+                          wsRef.current.send(
+                            JSON.stringify({
+                              type: 'source:change',
+                              roomCode: room.code,
+                              source: {
+                                sourceType: src.sourceType,
+                                sourceProvider: src.id,
+                                sourceUrl: src.url,
+                              },
+                            })
                           );
-                        })}
-                      </div>
-                    )}
+                        }
+                        showToast(`Source activée : ${src.shortLabel}`);
+                        setSourcePanelOpen(false);
+                      };
+
+                      const isPremiumActive = normalizedRoomProvider === 'freeflix';
+                      const isMp4Active = normalizedRoomProvider === 'direct';
+                      const isAnimeActive = normalizedRoomProvider === 'animesama';
+
+                      return (
+                        <div className="pt-3 border-t border-white/12 space-y-3 max-h-[42vh] overflow-y-auto no-scrollbar">
+                          {/* Panel Header */}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Server className="w-3.5 h-3.5 text-[#F5DABF] shrink-0" />
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-[#F5DABF]">
+                                Lecteurs PopcornPlay &amp; Serveurs
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setSourcePanelOpen(false)}
+                              className="w-6 h-6 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/80 cursor-pointer shrink-0"
+                              aria-label="Fermer les sources"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {/* Tier 1: Native PopcornPlay Video.js Players (3 Clean Feature Cards) */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {/* PopcornPlay Premium (FreeFlix) */}
+                            <button
+                              type="button"
+                              disabled={resolvingPopcornPremium}
+                              onClick={() => {
+                                if (premiumSrc) selectSource(premiumSrc);
+                                else void handleActivatePopcornPremium(selectedAudioLang === 'fr' ? 'vf' : 'vo');
+                              }}
+                              className={`p-3 rounded-[14px] text-left border transition-all cursor-pointer flex flex-col gap-1 disabled:opacity-65 ${
+                                isPremiumActive
+                                  ? 'bg-gradient-to-br from-[#8A1C28] to-[#4A0F16] border-[#F5DABF] text-white shadow-[0_0_20px_rgba(245,218,191,0.18)]'
+                                  : 'bg-white/[0.06] border-white/12 text-white/90 hover:bg-white/[0.12] hover:border-[#F5DABF]/45'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-extrabold tracking-tight flex items-center gap-1.5 truncate">
+                                  {resolvingPopcornPremium && <Loader2 className="w-3 h-3 animate-spin text-[#F5DABF] shrink-0" />}
+                                  <span>PopcornPlay Premium</span>
+                                </span>
+                                {isPremiumActive ? (
+                                  <Check className="w-3.5 h-3.5 text-[#F5DABF] shrink-0" />
+                                ) : (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#F5DABF]/15 text-[#F5DABF] shrink-0">
+                                    MULTI
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[10px] text-white/70 truncate">
+                                FreeFlix · 1080p FR/EN + OpenSubtitles
+                              </p>
+                              <div className="flex items-center gap-1.5 mt-0.5">
+                                <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-[#5BC98A]/20 text-[#5BC98A]">
+                                  Synchro Hôte
+                                </span>
+                                <span className="text-[9px] text-white/55">Sans pub</span>
+                              </div>
+                            </button>
+
+                            {/* PopcornPlay MP4 (AutoFlix + Movix) */}
+                            <button
+                              type="button"
+                              disabled={resolvingPopcornMp4}
+                              onClick={() => {
+                                if (mp4Src) selectSource(mp4Src);
+                                else void handleActivateAutoFlix(selectedAudioLang === 'fr' ? 'vf' : 'vo');
+                              }}
+                              className={`p-3 rounded-[14px] text-left border transition-all cursor-pointer flex flex-col gap-1 disabled:opacity-65 ${
+                                isMp4Active
+                                  ? 'bg-[#6C151E]/95 border-[#F5DABF] text-white shadow-[0_0_16px_rgba(245,218,191,0.14)]'
+                                  : 'bg-white/[0.06] border-white/12 text-white/90 hover:bg-white/[0.12] hover:border-[#F5DABF]/45'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-extrabold tracking-tight flex items-center gap-1.5 truncate">
+                                  {resolvingPopcornMp4 && <Loader2 className="w-3 h-3 animate-spin text-[#F5DABF] shrink-0" />}
+                                  <span>PopcornPlay MP4</span>
+                                </span>
+                                {isMp4Active ? (
+                                  <Check className="w-3.5 h-3.5 text-[#F5DABF] shrink-0" />
+                                ) : (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/10 text-white/80 shrink-0">
+                                    HD
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[10px] text-white/70 truncate">
+                                AutoFlix · Movix, French-Stream, Coflix
+                              </p>
+                              <div className="flex items-center gap-1.5 mt-0.5">
+                                <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-[#5BC98A]/20 text-[#5BC98A]">
+                                  Video.js Hôte
+                                </span>
+                                <span className="text-[9px] text-white/55">VF / VO</span>
+                              </div>
+                            </button>
+
+                            {/* PopcornPlay Anime (VF / VOSTFR Quick Toggle Card) */}
+                            <div
+                              className={`p-3 rounded-[14px] border flex flex-col justify-between gap-1.5 ${
+                                isAnimeActive
+                                  ? 'bg-[#6C151E]/95 border-[#F5DABF] text-white'
+                                  : isAnimeRoom
+                                    ? 'bg-[#6C151E]/45 border-[#F5DABF]/40 text-white'
+                                    : 'bg-white/[0.06] border-white/12 text-white/90'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-extrabold tracking-tight truncate">
+                                  PopcornPlay Anime
+                                </span>
+                                {isAnimeActive && <Check className="w-3.5 h-3.5 text-[#F5DABF] shrink-0" />}
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                {(['vostfr', 'vf'] as const).map((ver) => {
+                                  const verActive = isAnimeActive && animeVersion === ver;
+                                  return (
+                                    <button
+                                      key={ver}
+                                      type="button"
+                                      disabled={resolvingAnime}
+                                      onClick={() => void handleActivatePopcornAnime(ver)}
+                                      className={`py-1 rounded-lg text-[10px] font-bold transition-colors cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-60 ${
+                                        verActive
+                                          ? 'bg-[#F5DABF] text-[#1C1410]'
+                                          : 'bg-white/10 hover:bg-white/20 text-white/85'
+                                      }`}
+                                    >
+                                      {resolvingAnime && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+                                      <span>{ver.toUpperCase()}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Tier 2: External Backup Servers with Language Filter Tabs */}
+                          {externalSources.length > 0 && (
+                            <div className="pt-2 border-t border-white/10 space-y-2">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-white/50">
+                                  Serveurs externes de secours
+                                </span>
+                                <div className="inline-flex items-center gap-1 bg-black/30 p-0.5 rounded-lg border border-white/10">
+                                  {(
+                                    [
+                                      { id: 'all', label: 'Tout' },
+                                      { id: 'fr', label: 'FR' },
+                                      { id: 'en', label: 'EN' },
+                                      { id: 'other', label: 'Multi' },
+                                    ] as const
+                                  ).map((tab) => (
+                                    <button
+                                      key={tab.id}
+                                      type="button"
+                                      onClick={() => setSourceLangFilter(tab.id)}
+                                      className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                                        sourceLangFilter === tab.id
+                                          ? 'bg-[#F5DABF] text-[#1C1410]'
+                                          : 'text-white/65 hover:text-white'
+                                      }`}
+                                    >
+                                      {tab.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                                {filteredExternal.map((src) => {
+                                  const active = normalizedRoomProvider
+                                    ? normalizedRoomProvider === src.id
+                                    : room.source_url === src.url && room.source_type === src.sourceType;
+                                  return (
+                                    <button
+                                      key={src.id}
+                                      type="button"
+                                      onClick={() => selectSource(src)}
+                                      title={src.note}
+                                      className={`p-2.5 rounded-[12px] text-left border transition-all cursor-pointer ${
+                                        active
+                                          ? 'bg-[#6C151E]/85 border-[#F5DABF]/70 text-white'
+                                          : 'bg-white/[0.04] border-white/10 text-white/80 hover:bg-white/[0.11] hover:text-white'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className="text-[11px] font-bold truncate">
+                                          {src.shortLabel}
+                                        </span>
+                                        {active ? (
+                                          <Check className="w-3 h-3 text-[#F5DABF] shrink-0" />
+                                        ) : src.hostControl === 'full' ? (
+                                          <ShieldCheck className="w-3 h-3 text-[#5BC98A] shrink-0" />
+                                        ) : null}
+                                      </div>
+                                      <p className="text-[9.5px] text-white/55 truncate mt-0.5">
+                                        {src.quality} · {src.languageCategory.toUpperCase()}
+                                      </p>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>

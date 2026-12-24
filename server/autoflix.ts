@@ -9,8 +9,10 @@ import net from 'node:net';
  * validation on every outbound request and redirect hop.
  */
 
+export type AutoFlixProvider = 'coflix' | 'french-stream' | 'movix';
+
 export interface AutoFlixSearchResult {
-  provider: 'coflix' | 'french-stream';
+  provider: AutoFlixProvider;
   title: string;
   url: string;
   image: string | null;
@@ -28,7 +30,7 @@ export interface AutoFlixResolvedStream {
   proxiedUrl: string;
   type: 'm3u8' | 'mp4';
   playerName: string;
-  provider: 'coflix' | 'french-stream';
+  provider: AutoFlixProvider;
   referer: string | null;
   origin: string | null;
   quality: string;
@@ -37,7 +39,7 @@ export interface AutoFlixResolvedStream {
 
 export interface AutoFlixResolveResponse {
   ok: boolean;
-  provider?: 'coflix' | 'french-stream';
+  provider?: AutoFlixProvider;
   title?: string;
   lang?: string;
   stream?: AutoFlixResolvedStream | null;
@@ -1637,7 +1639,216 @@ export async function searchAutoFlix(
   return merged;
 }
 
+let movixApiCache: { base: string; expiresAt: number } | null = null;
+let movixDiscoveryPromise: Promise<string | null> | null = null;
+
+/**
+ * Discovers the live Movix JSON API origin (e.g. https://api.movix.ninja) from the
+ * official portal JS bundles, strictly enforcing SSRF validation on every hop.
+ */
+export async function discoverMovixApiBase(): Promise<string | null> {
+  if (movixApiCache && movixApiCache.expiresAt > Date.now()) {
+    return movixApiCache.base;
+  }
+  if (movixDiscoveryPromise) return movixDiscoveryPromise;
+
+  movixDiscoveryPromise = (async () => {
+    try {
+      const portals = await getPortals();
+      const portal = (portals.movix || 'https://movix.ninja').replace(/\/+$/, '');
+      const validPortal = await validateAutoFlixUrl(portal);
+      if (!validPortal) return null;
+
+      const { response } = await fetchWithSafeRedirects(validPortal.toString(), {
+        headers: { Accept: 'text/html' },
+        timeoutMs: 5500,
+      });
+      if (!response.ok) return null;
+      const html = await response.text();
+      const assets = [...html.matchAll(/(?:src|href)=["']([^"']*\/assets\/[^"']+\.js)["']/gi)]
+        .map((m) => m[1])
+        .slice(0, 10);
+
+      for (const a of assets) {
+        try {
+          const assetUrl = new URL(a, validPortal.toString()).toString();
+          const validAsset = await validateAutoFlixUrl(assetUrl);
+          if (!validAsset) continue;
+          const res = await fetchWithSafeRedirects(validAsset.toString(), {
+            headers: { Accept: 'application/javascript,*/*' },
+            timeoutMs: 4500,
+          });
+          if (!res.response.ok) continue;
+          const js = await res.response.text();
+          const match = js.match(/https:\/\/api\.[a-z0-9.-]*movix[a-z0-9.-]+/i);
+          if (match) {
+            const candidate = match[0].replace(/\/+$/, '');
+            const validApi = await validateAutoFlixUrl(candidate);
+            if (validApi) {
+              movixApiCache = { base: validApi.origin, expiresAt: Date.now() + 30 * 60 * 1000 };
+              return validApi.origin;
+            }
+          }
+        } catch {
+          // Continue scanning next bundle
+        }
+      }
+
+      // Safe fallback to the known primary Movix API host if bundle layout shifts
+      const fallback = await validateAutoFlixUrl('https://api.movix.ninja');
+      if (fallback) {
+        movixApiCache = { base: fallback.origin, expiresAt: Date.now() + 10 * 60 * 1000 };
+        return fallback.origin;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      movixDiscoveryPromise = null;
+    }
+  })();
+
+  return movixDiscoveryPromise;
+}
+
+function collectMovixLangPlayers(
+  bucket: unknown,
+  langLabel: string,
+  out: AutoFlixPlayerLink[]
+) {
+  if (!Array.isArray(bucket)) return;
+  for (const item of bucket) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rawUrl = typeof obj.url === 'string' ? obj.url.trim() : '';
+    if (!/^https?:\/\//i.test(rawUrl)) continue;
+    const rawName =
+      typeof obj.player === 'string' && obj.player.trim()
+        ? obj.player.trim()
+        : typeof obj.name === 'string' && obj.name.trim()
+          ? obj.name.trim()
+          : 'Player';
+    if (!out.some((p) => p.url === rawUrl)) {
+      out.push({ name: rawName, url: rawUrl, lang: langLabel });
+    }
+  }
+}
+
+/**
+ * Fetches exact TMDB-keyed player links from Movix public JSON catalogs (FStream + Wiflix).
+ */
+export async function getMovixPlayersForTarget(
+  tmdbId: number,
+  type: 'movie' | 'tv',
+  season: number,
+  episode: number,
+  preferredLang: 'vf' | 'vostfr' | 'vo'
+): Promise<AutoFlixPlayerLink[]> {
+  const apiBase = await discoverMovixApiBase();
+  if (!apiBase || !Number.isFinite(tmdbId) || tmdbId <= 0) return [];
+  const safeId = Math.round(tmdbId);
+  const hdrs = {
+    Accept: 'application/json',
+    Origin: 'https://movix.ninja',
+    Referer: 'https://movix.ninja/',
+  };
+
+  const fsUrl =
+    type === 'tv'
+      ? `${apiBase}/api/fstream/tv/${safeId}/season/${season}`
+      : `${apiBase}/api/fstream/movie/${safeId}`;
+  const wxUrl =
+    type === 'tv'
+      ? `${apiBase}/api/wiflix/tv/${safeId}/${season}`
+      : `${apiBase}/api/wiflix/movie/${safeId}`;
+
+  const fetchJson = async (url: string): Promise<Record<string, unknown> | null> => {
+    try {
+      const valid = await validateAutoFlixUrl(url);
+      if (!valid) return null;
+      const { response } = await fetchWithSafeRedirects(valid.toString(), {
+        headers: hdrs,
+        timeoutMs: 5500,
+      });
+      if (!response.ok) return null;
+      return (await response.json()) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  };
+
+  const [fsJson, wxJson] = await Promise.all([fetchJson(fsUrl), fetchJson(wxUrl)]);
+  const out: AutoFlixPlayerLink[] = [];
+
+  const langOrder =
+    preferredLang === 'vostfr' || preferredLang === 'vo'
+      ? [
+          ['VOSTFR', 'VOSTFR'],
+          ['vostfr', 'VOSTFR'],
+          ['VO', 'VO'],
+          ['VFF', 'VF'],
+          ['VFQ', 'VF'],
+          ['VF', 'VF'],
+          ['vf', 'VF'],
+          ['Default', preferredLang.toUpperCase()],
+        ]
+      : [
+          ['VFF', 'VF'],
+          ['VFQ', 'VF'],
+          ['VF', 'VF'],
+          ['vf', 'VF'],
+          ['Default', 'VF'],
+          ['VOSTFR', 'VOSTFR'],
+          ['vostfr', 'VOSTFR'],
+        ];
+
+  if (fsJson) {
+    let langMap: Record<string, unknown> | null = null;
+    if (type === 'tv') {
+      const eps = fsJson.episodes;
+      if (eps && typeof eps === 'object') {
+        const epObj = Array.isArray(eps)
+          ? (eps.find((e) => Number((e as Record<string, unknown>)?.number) === episode) as Record<string, unknown> | undefined)
+          : ((eps as Record<string, unknown>)[String(episode)] as Record<string, unknown> | undefined);
+        if (epObj?.languages && typeof epObj.languages === 'object') {
+          langMap = epObj.languages as Record<string, unknown>;
+        }
+      }
+    } else if (fsJson.players && typeof fsJson.players === 'object') {
+      langMap = fsJson.players as Record<string, unknown>;
+    }
+    if (langMap) {
+      for (const [k, label] of langOrder) {
+        collectMovixLangPlayers(langMap[k], label, out);
+      }
+    }
+  }
+
+  if (wxJson) {
+    let langMap: Record<string, unknown> | null = null;
+    if (type === 'tv') {
+      const eps = wxJson.episodes;
+      if (eps && typeof eps === 'object' && !Array.isArray(eps)) {
+        const epObj = (eps as Record<string, unknown>)[String(episode)];
+        if (epObj && typeof epObj === 'object') {
+          langMap = epObj as Record<string, unknown>;
+        }
+      }
+    } else if (wxJson.players && typeof wxJson.players === 'object') {
+      langMap = wxJson.players as Record<string, unknown>;
+    }
+    if (langMap) {
+      for (const [k, label] of langOrder) {
+        collectMovixLangPlayers(langMap[k], label, out);
+      }
+    }
+  }
+
+  return out;
+}
+
 export async function resolveAutoFlixStream(params: {
+  tmdbId?: number;
   title: string;
   type: 'movie' | 'tv';
   season?: number;
@@ -1649,33 +1860,23 @@ export async function resolveAutoFlixStream(params: {
   const season = Math.max(1, Math.round(params.season ?? 1));
   const episode = Math.max(1, Math.round(params.episode ?? 1));
   const lang = params.lang ?? 'vf';
+  const tmdbId =
+    typeof params.tmdbId === 'number' && Number.isFinite(params.tmdbId) && params.tmdbId > 0
+      ? Math.round(params.tmdbId)
+      : undefined;
 
-  if (!title) {
+  if (!title && !tmdbId) {
     return { ok: false, error: 'Titre manquant.' };
   }
 
-  const cacheKey = `resolve:${type}:${normalizeText(title)}:s${season}e${episode}:${lang}`;
+  const cacheKey = `resolve:${type}:${tmdbId ?? 0}:${normalizeText(title)}:s${season}e${episode}:${lang}`;
   const cached = getCache<AutoFlixResolveResponse>(cacheKey);
   if (cached) return cached;
 
-  const resolveProvider = async (
-    provider: 'french-stream' | 'coflix'
-  ): Promise<{ title: string; streams: AutoFlixResolvedStream[] }> => {
-    const hits =
-      provider === 'french-stream'
-        ? await searchFrenchStream(title).catch(() => [])
-        : await searchCoflix(title).catch(() => []);
-    const matched = hits
-      .filter((c) => (provider === 'french-stream' && type === 'tv' ? !c.seasonNumber || c.seasonNumber === season : true))
-      .sort((a, b) => scoreTitleMatch(title, b.title) - scoreTitleMatch(title, a.title))
-      .find((c) => scoreTitleMatch(title, c.title) >= (provider === 'french-stream' ? 0.4 : 0.45));
-    if (!matched) return { title, streams: [] };
-
-    const playerLinks =
-      provider === 'french-stream'
-        ? await getFrenchStreamPlayersForTarget(matched, type, episode, lang).catch(() => [])
-        : await getCoflixPlayersForTarget(matched, type, season, episode).catch(() => []);
-
+  const extractFromPlayerLinks = async (
+    provider: AutoFlixProvider,
+    playerLinks: AutoFlixPlayerLink[]
+  ): Promise<AutoFlixResolvedStream[]> => {
     const playerPriority = ['uqload', 'vidzy', 'voe', 'vidoza', 'sibnet', 'sendvid', 'vidmoly', 'filemoon', 'premium'];
     const ordered = playerLinks
       .slice()
@@ -1725,21 +1926,69 @@ export async function resolveAutoFlixStream(params: {
       }
       if (found.length >= 2) break;
     }
-    return { title: matched.title, streams: found };
+    return found;
   };
 
-  // Race French-Stream and Coflix concurrently so a slow mirror never blocks live resolution
+  const resolveProvider = async (
+    provider: 'french-stream' | 'coflix'
+  ): Promise<{ title: string; streams: AutoFlixResolvedStream[] }> => {
+    if (!title) return { title, streams: [] };
+    const hits =
+      provider === 'french-stream'
+        ? await searchFrenchStream(title).catch(() => [])
+        : await searchCoflix(title).catch(() => []);
+    const matched = hits
+      .filter((c) => (provider === 'french-stream' && type === 'tv' ? !c.seasonNumber || c.seasonNumber === season : true))
+      .sort((a, b) => scoreTitleMatch(title, b.title) - scoreTitleMatch(title, a.title))
+      .find((c) => scoreTitleMatch(title, c.title) >= (provider === 'french-stream' ? 0.35 : 0.4));
+    if (!matched) return { title, streams: [] };
+
+    const playerLinks =
+      provider === 'french-stream'
+        ? await getFrenchStreamPlayersForTarget(matched, type, episode, lang).catch(() => [])
+        : await getCoflixPlayersForTarget(matched, type, season, episode).catch(() => []);
+
+    return {
+      title: matched.title,
+      streams: await extractFromPlayerLinks(provider, playerLinks),
+    };
+  };
+
+  const resolveMovix = async (): Promise<{ title: string; streams: AutoFlixResolvedStream[] }> => {
+    if (!tmdbId) return { title, streams: [] };
+    const links = await getMovixPlayersForTarget(tmdbId, type, season, episode, lang).catch(() => []);
+    if (links.length === 0) return { title, streams: [] };
+    return {
+      title,
+      streams: await extractFromPlayerLinks('movix', links),
+    };
+  };
+
+  // Race Movix (exact TMDB id!), French-Stream, and Coflix concurrently
+  const movixPromise = resolveMovix();
   const fsPromise = resolveProvider('french-stream');
   const cfPromise = resolveProvider('coflix');
 
   const resolvedList: AutoFlixResolvedStream[] = [];
   let matchedTitle = title;
 
-  const fsResult = await fsPromise;
-  if (fsResult.streams.length > 0) {
-    matchedTitle = fsResult.title;
-    resolvedList.push(...fsResult.streams);
-  } else {
+  const movixResult = await movixPromise;
+  if (movixResult.streams.length > 0) {
+    matchedTitle = movixResult.title || title;
+    resolvedList.push(...movixResult.streams);
+  }
+
+  if (resolvedList.length < 2) {
+    const fsResult = await fsPromise;
+    if (fsResult.streams.length > 0) {
+      if (resolvedList.length === 0) matchedTitle = fsResult.title;
+      for (const s of fsResult.streams) {
+        if (!resolvedList.some((r) => r.url === s.url)) resolvedList.push(s);
+      }
+    }
+  }
+
+  if (resolvedList.length === 0) {
     const cfResult = await cfPromise;
     if (cfResult.streams.length > 0) {
       matchedTitle = cfResult.title;

@@ -2424,24 +2424,53 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   };
 
   const endRoom = async (roomId: string) => {
-    if (!uid) return;
+    if (!uid) {
+      exitRoom();
+      return;
+    }
     const room = rooms.find((r) => r.id === roomId);
-    if (!room || room.status === 'ended') return;
+    if (!room) {
+      exitRoom();
+      return;
+    }
+    const canEnd = room.host_id === uid || isAdmin;
+    if (!canEnd) {
+      await leaveRoom(roomId);
+      return;
+    }
+
+    // Close the room view immediately so the user never has to press Back
+    setHostedRoomsMap((prev) => {
+      if (!prev[roomId]) return prev;
+      return {
+        ...prev,
+        [roomId]: { ...prev[roomId], status: 'ended' },
+      };
+    });
+    exitRoom();
+
+    if (room.status === 'ended') return;
+
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'rooms', roomId), {
+      await updateDoc(doc(db, 'rooms', roomId), {
         status: 'ended',
         updatedAt: serverTimestamp(),
       });
-      if (room.code) {
-        batch.update(doc(db, 'roomCodes', room.code), {
+    } catch (error) {
+      if (!isAbortError(error)) {
+        handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
+      }
+    }
+
+    if (room.code) {
+      try {
+        await updateDoc(doc(db, 'roomCodes', room.code), {
           status: 'ended',
           updatedAt: serverTimestamp(),
         });
+      } catch {
+        // Non-fatal: roomCodes doc may already be removed or stale
       }
-      await batch.commit();
-    } catch (error) {
-      if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
     }
   };
 
@@ -3196,9 +3225,21 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
           url: 'autoflix://pending',
           hostControl: 'full',
           quality: '1080p HD',
-          note: 'Lecteur Video.js HTML5 PopcornPlay · Résolution directe AutoFlix & contrôle Hôte',
+          note: 'Lecteur Video.js HTML5 · Movix / French-Stream / Coflix & contrôle Hôte',
           languageCategory: 'multi',
           languageLabel: 'Français & VO · Video.js / AutoFlix',
+        },
+        {
+          id: 'freeflix',
+          label: 'PopcornPlay Premium (FreeFlix · Multi + OpenSubtitles)',
+          shortLabel: 'PopcornPlay Premium',
+          sourceType: 'stream_url',
+          url: 'freeflix://pending',
+          hostControl: 'full',
+          quality: '1080p MULTI',
+          note: 'FreeFlix · 1080p multi-audio + sous-titres OpenSubtitles & contrôle Hôte',
+          languageCategory: 'multi',
+          languageLabel: 'MULTI (FR / EN) · FreeFlix',
         },
         {
           id: 'frembed',
@@ -3207,11 +3248,11 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
           sourceType: 'embed_url',
           url:
             mediaType === 'tv'
-              ? `https://frembed.rest/embed/serie/${tmdbId}?sa=${season}&epi=${episode}`
-              : `https://frembed.rest/embed/movie/${tmdbId}`,
+              ? `https://frembed.cv/embed/serie/${tmdbId}?sa=${season}&epi=${episode}`
+              : `https://frembed.cv/embed/movie/${tmdbId}`,
           hostControl: 'embed',
           quality: '1080p VF',
-          note: 'Serveurs VF & VOSTFR dédiés · Catalogue français complet',
+          note: 'Domaine direct frembed.cv · Serveurs VF & VOSTFR',
           languageCategory: 'fr',
           languageLabel: 'Français (VF / VOSTFR)',
         },
@@ -3256,21 +3297,6 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
           note: 'Lecteur direct VidSrc · English HD',
           languageCategory: 'en',
           languageLabel: 'English HD',
-        },
-        {
-          id: 'vidfast',
-          label: 'VidFast Pro (English & Multi-Sub)',
-          shortLabel: 'VidFast',
-          sourceType: 'embed_url',
-          url:
-            mediaType === 'tv'
-              ? `https://vidfast.pro/tv/${tmdbId}/${season}/${episode}`
-              : `https://vidfast.pro/movie/${tmdbId}`,
-          hostControl: 'embed',
-          quality: '1080p HD',
-          note: 'Lecteur anglais rapide · Multi-Sub',
-          languageCategory: 'en',
-          languageLabel: 'English · Multi-Sub',
         },
       ];
 
