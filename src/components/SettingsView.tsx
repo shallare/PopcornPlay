@@ -35,7 +35,7 @@ import { CharacterAvatar } from './CharacterAvatar';
 import { SketchfabCharacterGallery, SketchfabLiveViewport } from './SketchfabViewport';
 
 const SOURCE_OPTIONS: { id: SourceProvider; label: string; langTag: string }[] = [
-  { id: 'direct', label: 'PopcornPlay MP4', langTag: 'Principal · Anti-pub · Hôte' },
+  { id: 'direct', label: 'PopcornPlay MP4 (Video.js)', langTag: 'AutoFlix · Anti-pub · Hôte' },
   { id: 'animesama', label: 'PopcornPlay Anime', langTag: 'Spécial Animés · VOSTFR / VF' },
   { id: 'frembed', label: 'Frembed VF / VOSTFR', langTag: 'Français' },
   { id: 'cineflix', label: 'CineFlix FR (25 Serveurs)', langTag: 'Français · Sous-titres FR' },
@@ -290,11 +290,8 @@ export function SettingsView() {
           <div className="glass-clear rounded-[20px] p-3.5 flex flex-col sm:flex-row items-center gap-4 border border-white/12">
             <SketchfabLiveViewport
               uid={activeCharacter.uid}
-              thumbUrl={activeCharacter.thumbUrl}
               name={activeCharacter.name}
-              priority="high"
               interactive
-              showMoveButton
               className="w-full sm:w-[270px] h-[185px] rounded-[16px] border border-[#F5DABF]/35 bg-[#120d11] shrink-0"
             />
             <div className="min-w-0 flex-1 w-full space-y-2 text-center sm:text-left">
@@ -319,7 +316,7 @@ export function SettingsView() {
               </div>
               <p className="font-display text-lg font-bold text-white truncate">{activeCharacter.name}</p>
               <p className="text-xs text-white/65">
-                Glisser pour bouger · Molette pour zoomer · Bouton « Mouvement » pour animer
+                Glisser pour pivoter · Molette pour zoomer · Bouton intégré pour changer d’animation
               </p>
               {!canUse3DChars && (
                 <div className="pt-1 flex flex-col sm:flex-row sm:items-center gap-2">

@@ -118,6 +118,7 @@ interface PopcornContextValue {
   rooms: Room[];
   catalog: CatalogItem[];
   watchlistIds: string[];
+  myListItems: CatalogItem[];
   continueWatching: ContinueWatchingItem[];
   mediaFiles: MediaFileItem[];
   joinRequests: JoinRequest[];
@@ -236,7 +237,8 @@ interface PopcornContextValue {
   toggleCohost: (roomId: string, userId: string) => Promise<void>;
   kickMember: (roomId: string, userId: string) => Promise<void>;
   moveSeat: (roomId: string, seatIndex: number) => Promise<void>;
-  toggleWatchlist: (catalogId: string) => Promise<void>;
+  toggleWatchlist: (itemOrId: CatalogItem | string) => Promise<void>;
+  buildShareListUrl: () => string;
   scheduleSequel: (roomId: string, whenLabel: string, offsetMs: number) => Promise<Room | null>;
   addMediaFile: (file: File) => MediaFileItem;
   deleteMediaFile: (id: string) => void;
@@ -433,6 +435,17 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   const [membersByRoom, setMembersByRoom] = useState<Record<string, RoomMember[]>>({});
   const [catalog, setCatalog] = useState<CatalogItem[]>(INITIAL_CATALOG);
   const [watchlistIds, setWatchlistIds] = useState<string[]>([]);
+  const [watchlistCache, setWatchlistCache] = useState<Record<string, CatalogItem>>(() => {
+    try {
+      const raw = localStorage.getItem('popcornplay_watchlist_cache_v1');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, CatalogItem>;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+  const hydratingWatchlistRef = useRef<Set<string>>(new Set());
   const [continueWatching, setContinueWatching] = useState<ContinueWatchingItem[]>([]);
   const [mediaFiles, setMediaFiles] = useState<MediaFileItem[]>([]);
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
@@ -2090,7 +2103,10 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     const sourceProvider =
       input.sourceProvider ??
       (input.sourceType === 'embed_url' ? 'youtube' : input.sourceType === 'upload' ? 'upload' : 'direct');
-    const cleanSourceUrl = input.sourceUrl.trim().slice(0, 1000) || SAMPLE_STREAMS.sintelHd;
+    const isTmdbDirect = sourceProvider === 'direct' && Boolean(input.tmdbNumericId);
+    const cleanSourceUrl = isTmdbDirect
+      ? input.sourceUrl.trim().slice(0, 1000) || 'autoflix://pending'
+      : input.sourceUrl.trim().slice(0, 1000) || SAMPLE_STREAMS.sintelHd;
     const startedAt = new Date().toISOString();
     const initialPos = Math.max(0, Math.min(86400, Number(input.initialPosition ?? 0)));
     const initialDur = Math.max(0, Math.min(86400, Number(input.initialDuration ?? 600)));
@@ -2701,12 +2717,121 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     [uid, isAdmin]
   );
 
-  const toggleWatchlist = async (catalogId: string) => {
+  const saveWatchlistCache = (nextMap: Record<string, CatalogItem>) => {
+    setWatchlistCache(nextMap);
+    try {
+      localStorage.setItem('popcornplay_watchlist_cache_v1', JSON.stringify(nextMap));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  // Auto-hydrate any legacy watchlist IDs missing from catalog & local cache (e.g. saved from search before)
+  useEffect(() => {
+    if (watchlistIds.length === 0) return;
+    const missing = watchlistIds.filter(
+      (id) =>
+        !hydratingWatchlistRef.current.has(id) &&
+        !watchlistCache[id] &&
+        !catalog.some((c) => c.id === id)
+    );
+    if (missing.length === 0) return;
+
+    const parseTmdb = (id: string): { type: 'movie' | 'tv'; numId: number } | null => {
+      const m = /^tmdb-(movie|tv)-(\d+)$/.exec(id);
+      if (!m) return null;
+      const numId = Number.parseInt(m[2], 10);
+      return Number.isFinite(numId) && numId > 0 ? { type: m[1] === 'tv' ? 'tv' : 'movie', numId } : null;
+    };
+
+    let cancelled = false;
+    (async () => {
+      const fetched: Record<string, CatalogItem> = {};
+      for (const id of missing.slice(0, 24)) {
+        const parsed = parseTmdb(id);
+        if (!parsed) continue;
+        hydratingWatchlistRef.current.add(id);
+        try {
+          const r = await fetch(`/api/tmdb/details/${parsed.type}/${parsed.numId}?lang=${lang}`);
+          if (!r.ok) continue;
+          const d = (await r.json()) as Partial<CatalogItem>;
+          if (!d.title || !d.posterUrl) continue;
+          fetched[id] = {
+            id,
+            tmdbNumericId: parsed.numId,
+            contentType: parsed.type,
+            title: d.title,
+            overview: d.overview || '',
+            posterUrl: d.posterUrl,
+            backdropUrl: d.backdropUrl || d.posterUrl,
+            releaseYear: d.releaseYear || new Date().getFullYear(),
+            rating: d.rating || 7.5,
+            category: d.category || (parsed.type === 'tv' ? 'Série' : 'Film'),
+            genres: d.genres || [],
+            genreIds: d.genreIds || [],
+            originalLanguage: d.originalLanguage,
+            runtimeMinutes: d.runtimeMinutes || (parsed.type === 'tv' ? 45 : 110),
+            seasonsCount: d.seasonsCount,
+            director: d.director || '',
+            writers: d.writers || [],
+            cast: d.cast || [],
+            sampleStreamUrl: '',
+            youtubeKey: d.youtubeKey || null,
+            accentColor: '#6C151E',
+          };
+        } catch {
+          // ignore transient network errors
+        }
+      }
+      if (!cancelled && Object.keys(fetched).length > 0) {
+        setWatchlistCache((prev) => {
+          const next = { ...prev, ...fetched };
+          try {
+            localStorage.setItem('popcornplay_watchlist_cache_v1', JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [watchlistIds, catalog, watchlistCache, lang]);
+
+  const myListItems = useMemo<CatalogItem[]>(() => {
+    const out: CatalogItem[] = [];
+    for (const id of watchlistIds) {
+      const fromCatalog = catalog.find((c) => c.id === id);
+      const fromCache = watchlistCache[id];
+      const item = fromCatalog ?? fromCache;
+      if (item && !out.some((x) => x.id === item.id)) {
+        out.push(item);
+      }
+    }
+    return out;
+  }, [watchlistIds, catalog, watchlistCache]);
+
+  const toggleWatchlist = async (itemOrId: CatalogItem | string) => {
     if (!uid) return;
-    const next = watchlistIds.includes(catalogId)
+    const catalogId = typeof itemOrId === 'string' ? itemOrId : itemOrId.id;
+    const itemObj =
+      typeof itemOrId === 'string'
+        ? catalog.find((c) => c.id === catalogId) ?? watchlistCache[catalogId] ?? null
+        : itemOrId;
+
+    const alreadySaved = watchlistIds.includes(catalogId);
+    const next = alreadySaved
       ? watchlistIds.filter((id) => id !== catalogId)
       : [catalogId, ...watchlistIds].slice(0, 200);
     setWatchlistIds(next);
+
+    if (!alreadySaved && itemObj) {
+      saveWatchlistCache({ ...watchlistCache, [catalogId]: itemObj });
+    }
+
     try {
       await updateDoc(doc(db, 'users', uid), {
         watchlistIds: next,
@@ -2716,6 +2841,22 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       if (!isAbortError(error)) handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
     }
   };
+
+  const buildShareListUrl = useCallback(() => {
+    const compactTokens = watchlistIds
+      .map((id) => {
+        const m = /^tmdb-(movie|tv)-(\d+)$/.exec(id);
+        if (!m) return null;
+        return `${m[1] === 'tv' ? 't' : 'm'}:${m[2]}`;
+      })
+      .filter((tok): tok is string => Boolean(tok))
+      .slice(0, 40);
+
+    const qs = new URLSearchParams();
+    if (compactTokens.length > 0) qs.set('list', compactTokens.join(','));
+    if (profile?.display_name) qs.set('by', profile.display_name.slice(0, 40));
+    return `${window.location.origin}/?${qs.toString()}`;
+  }, [watchlistIds, profile?.display_name]);
 
   const scheduleSequel = async (
     roomId: string,
@@ -3049,15 +3190,15 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       const fallbackList: ResolvedSourceOption[] = [
         {
           id: 'direct',
-          label: 'PopcornPlay MP4 (Lecteur Principal · Contrôle Hôte)',
+          label: 'PopcornPlay MP4 (Video.js · AutoFlix)',
           shortLabel: 'PopcornPlay MP4',
-          sourceType: 'embed_url',
-          url: cineflixUrl,
+          sourceType: 'stream_url',
+          url: 'autoflix://pending',
           hostControl: 'full',
-          quality: '1080p / 4K',
-          note: 'Lecteur principal PopcornPlay · Interface FR & contrôle Hôte',
+          quality: '1080p HD',
+          note: 'Lecteur Video.js HTML5 PopcornPlay · Résolution directe AutoFlix & contrôle Hôte',
           languageCategory: 'multi',
-          languageLabel: 'Français & Multilingue (25 serveurs)',
+          languageLabel: 'Français & VO · Video.js / AutoFlix',
         },
         {
           id: 'frembed',
@@ -3166,6 +3307,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         rooms,
         catalog,
         watchlistIds,
+        myListItems,
         continueWatching,
         mediaFiles,
         joinRequests,
@@ -3254,6 +3396,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         kickMember,
         moveSeat,
         toggleWatchlist,
+        buildShareListUrl,
         scheduleSequel,
         addMediaFile,
         deleteMediaFile,

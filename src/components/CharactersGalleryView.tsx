@@ -128,11 +128,8 @@ export function CharactersGalleryView() {
       >
         <SketchfabLiveViewport
           uid={activeCharacter.uid}
-          thumbUrl={activeCharacter.thumbUrl}
           name={activeCharacter.name}
-          priority="high"
           interactive
-          showMoveButton
           className="w-full h-[220px] sm:h-[260px] rounded-[18px] border border-[#F5DABF]/30 bg-[#120d11]"
         />
 
@@ -162,7 +159,7 @@ export function CharactersGalleryView() {
           <p className="text-xs sm:text-sm text-white/75 flex items-center gap-2">
             <Move className="w-4 h-4 text-[#F5DABF] shrink-0" />
             <span>
-              Glisser pour bouger et pivoter librement · Molette pour zoomer · Bouton « Mouvement » pour animer
+              Glisser pour pivoter librement · Molette pour zoomer · Bouton intégré si le personnage a plusieurs animations
             </span>
           </p>
 

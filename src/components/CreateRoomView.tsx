@@ -247,7 +247,7 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
       } else {
         sourceType = 'stream_url';
         sourceProvider = 'direct';
-        sourceUrl = selectedItem.sampleStreamUrl;
+        sourceUrl = selectedItem.tmdbNumericId ? 'autoflix://pending' : selectedItem.sampleStreamUrl;
       }
     } else if (method === 'embed_url') {
       sourceType = 'embed_url';
@@ -575,7 +575,7 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
                           )}
                         </div>
                         <p className="text-[11px] text-white/70 truncate mt-1">
-                          {isPrimary ? 'Principal · Anti-pub intégré' : src.quality}
+                          {isPrimary ? 'Video.js · AutoFlix · Anti-pub' : src.quality}
                         </p>
                         <p className="text-[10px] text-[#F5DABF]/85 truncate mt-0.5">{src.note}</p>
                       </button>

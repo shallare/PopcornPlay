@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Check,
@@ -7,27 +7,19 @@ import {
   Film,
   Home,
   KeyRound,
+  Loader2,
   Plus,
   Settings,
   User,
   Users,
   X,
 } from 'lucide-react';
-import { AuthScreen } from './components/AuthScreen';
 import { Ambient, PopcornExplosionLoader } from './components/Brand';
 import { CharacterAvatar } from './components/CharacterAvatar';
-import { CharactersGalleryView } from './components/CharactersGalleryView';
-import { CinemaRoom } from './components/CinemaRoom';
-import { CreateRoomView } from './components/CreateRoomView';
 import { CustomCursor } from './components/CustomCursor';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ExploreView } from './components/ExploreView';
 import { FeedView } from './components/FeedView';
-import { JoinModal } from './components/JoinModal';
-import { LibraryView } from './components/LibraryView';
 import { MobileRadialMenu, type RadialNavItem } from './components/MobileRadialMenu';
-import { ProfileView } from './components/ProfileView';
-import { SettingsView } from './components/SettingsView';
 import {
   PopcornProvider,
   STREAMING_PLATFORMS,
@@ -35,6 +27,45 @@ import {
   type ActiveTab,
 } from './store/usePopcornStore';
 import type { CatalogItem } from './types';
+
+const AuthScreen = lazy(() =>
+  import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
+);
+const CharactersGalleryView = lazy(() =>
+  import('./components/CharactersGalleryView').then((m) => ({ default: m.CharactersGalleryView }))
+);
+const CinemaRoom = lazy(() =>
+  import('./components/CinemaRoom').then((m) => ({ default: m.CinemaRoom }))
+);
+const CreateRoomView = lazy(() =>
+  import('./components/CreateRoomView').then((m) => ({ default: m.CreateRoomView }))
+);
+const ExploreView = lazy(() =>
+  import('./components/ExploreView').then((m) => ({ default: m.ExploreView }))
+);
+const JoinModal = lazy(() =>
+  import('./components/JoinModal').then((m) => ({ default: m.JoinModal }))
+);
+const LibraryView = lazy(() =>
+  import('./components/LibraryView').then((m) => ({ default: m.LibraryView }))
+);
+const ProfileView = lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const SharedWatchlistModal = lazy(() =>
+  import('./components/SharedWatchlistModal').then((m) => ({ default: m.SharedWatchlistModal }))
+);
+
+function ViewFallback() {
+  return (
+    <div className="w-full h-full min-h-[240px] flex items-center justify-center">
+      <Loader2 className="w-6 h-6 text-[#F5DABF]/80 animate-spin" />
+    </div>
+  );
+}
 
 function AppShell() {
   const {
@@ -81,12 +112,20 @@ function AppShell() {
     return () => window.removeEventListener('mousedown', onDown);
   }, [catOpen]);
 
-  // Support ?room=CODE query parameter deep link
+  const [sharedListParam, setSharedListParam] = useState<string | null>(null);
+  const [sharedListOwner, setSharedListOwner] = useState<string | null>(null);
+
+  // Support ?room=CODE and ?list=... query parameter deep links
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const code = params.get('room');
     if (code && profile) {
       void joinRoom(code);
+    }
+    const list = params.get('list');
+    if (list && profile) {
+      setSharedListParam(list);
+      setSharedListOwner(params.get('by'));
     }
   }, [profile, joinRoom]);
 
@@ -95,11 +134,19 @@ function AppShell() {
   }
 
   if (!profile) {
-    return <AuthScreen />;
+    return (
+      <Suspense fallback={<PopcornExplosionLoader />}>
+        <AuthScreen />
+      </Suspense>
+    );
   }
 
   if (activeRoomCode) {
-    return <CinemaRoom roomCode={activeRoomCode} />;
+    return (
+      <Suspense fallback={<PopcornExplosionLoader />}>
+        <CinemaRoom roomCode={activeRoomCode} />
+      </Suspense>
+    );
   }
 
   const handleSelectCatalogForRoom = (item: CatalogItem) => {
@@ -621,16 +668,20 @@ function AppShell() {
             </main>
           ) : (
             <main className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar px-4 sm:px-6 pt-3 sm:pt-5 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] md:pb-6">
-              {activeTab === 'explore' && (
-                <ExploreView onSelectCatalogForRoom={handleSelectCatalogForRoom} />
-              )}
-              {activeTab === 'create' && (
-                <CreateRoomView prefilledCatalog={prefilledCatalog} />
-              )}
-              {activeTab === 'library' && <LibraryView />}
-              {activeTab === 'settings' && <SettingsView />}
-              {activeTab === 'characters' && <CharactersGalleryView />}
-              {activeTab === 'profile' && <ProfileView />}
+              <Suspense fallback={<ViewFallback />}>
+                {activeTab === 'explore' && (
+                  <ExploreView onSelectCatalogForRoom={handleSelectCatalogForRoom} />
+                )}
+                {activeTab === 'create' && (
+                  <CreateRoomView prefilledCatalog={prefilledCatalog} />
+                )}
+                {activeTab === 'library' && (
+                  <LibraryView onSelectCatalogForRoom={handleSelectCatalogForRoom} />
+                )}
+                {activeTab === 'settings' && <SettingsView />}
+                {activeTab === 'characters' && <CharactersGalleryView />}
+                {activeTab === 'profile' && <ProfileView />}
+              </Suspense>
             </main>
           )}
         </div>
@@ -649,7 +700,28 @@ function AppShell() {
         }}
       />
 
-      <JoinModal open={joinOpen} onClose={() => setJoinOpen(false)} />
+      {joinOpen && (
+        <Suspense fallback={null}>
+          <JoinModal open={joinOpen} onClose={() => setJoinOpen(false)} />
+        </Suspense>
+      )}
+      {sharedListParam && (
+        <Suspense fallback={null}>
+          <SharedWatchlistModal
+            listParam={sharedListParam}
+            ownerName={sharedListOwner}
+            onClose={() => {
+              setSharedListParam(null);
+              setSharedListOwner(null);
+              const url = new URL(window.location.href);
+              url.searchParams.delete('list');
+              url.searchParams.delete('by');
+              window.history.replaceState({}, '', url.toString());
+            }}
+            onWatchTogether={handleSelectCatalogForRoom}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

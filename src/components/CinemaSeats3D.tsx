@@ -2,14 +2,12 @@ import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { Armchair, Box, Crown, Ear, MicOff, RotateCcw, Sparkles, Star } from 'lucide-react';
+import { Armchair, Box, Crown, Ear, Loader2, MicOff, RotateCcw, Star } from 'lucide-react';
 import { resolveCharacterByAvatarUrl } from '../data/characters';
 import { hasPlan } from '../i18n';
 import type { AudioMode, RoomMember } from '../types';
-import { CharacterAvatar } from './CharacterAvatar';
-import { SketchfabLiveViewport } from './SketchfabViewport';
+import { SketchfabLiveViewport, loadGlbAsset } from './SketchfabViewport';
 
 interface CinemaSeats3DProps {
   capacity: number;
@@ -27,32 +25,26 @@ interface CinemaSeats3DProps {
   onSelectMember: (member: RoomMember) => void;
 }
 
-// Authentic Sketchfab cinema 3D assets (CC Attribution)
+// Authentic Sketchfab cinema 3D assets (loaded directly as GLB in WebGL)
 const SKETCHFAB_SEAT_UID = '57967c721c4e470f9e4026160047c9bc'; // Red Cinema chair
-const SKETCHFAB_SEAT_THUMB = '/images/sketchfab_cinema_chair.png';
 const SKETCHFAB_ROOM_MODELS = [
   {
     id: 'ember',
     label: 'Salon VIP',
     uid: '74de3d5dbf2e48829e15eea99a3cabbc',
     name: 'Ember Screening Room',
-    thumbUrl:
-      'https://media.sketchfab.com/models/74de3d5dbf2e48829e15eea99a3cabbc/thumbnails/bcd408a02923489cbdb5a49baec8edc6/62f52ebdef9641cfbd23dc75565f0838.jpeg',
   },
   {
     id: 'auditorium',
     label: 'Grande Salle',
     uid: '36cb0c4af0f94f9ca233658204858305',
     name: 'Theater Cinema Auditorium',
-    thumbUrl:
-      'https://media.sketchfab.com/models/36cb0c4af0f94f9ca233658204858305/thumbnails/d15de49e5c8149b7b5bad73526dac751/cdd6d1aa8e214c1ebdbdc2d5193a9743.jpeg',
   },
   {
     id: 'chair',
     label: 'Fauteuil',
     uid: SKETCHFAB_SEAT_UID,
     name: 'Red Cinema chair',
-    thumbUrl: SKETCHFAB_SEAT_THUMB,
   },
 ] as const;
 
@@ -482,7 +474,6 @@ function SketchfabGlbStage({
 
     const texLoader = new THREE.TextureLoader();
     texLoader.setCrossOrigin('anonymous');
-    const gltfLoader = new GLTFLoader();
     const avatarTexCache = new Map<string, THREE.Texture>();
     const charTemplateCache = new Map<string, { scene: THREE.Object3D; clips: THREE.AnimationClip[] }>();
     const loadingCharUids = new Set<string>();
@@ -577,12 +568,11 @@ function SketchfabGlbStage({
       }
     }
 
-    // Download the real Sketchfab Red Cinema Chair GLB and strip the duplicate second chair
-    gltfLoader.load(
-      `/api/sketchfab/model/${SKETCHFAB_SEAT_UID}`,
-      (gltf) => {
+    // Reuse the shared in-memory GLB cache so switching rooms/tabs renders the 3D chair immediately
+    loadGlbAsset(SKETCHFAB_SEAT_UID)
+      .then((asset) => {
         if (disposed) return;
-        const extracted = extractSingleSketchfabChair(gltf.scene);
+        const extracted = extractSingleSketchfabChair(asset.scene.clone(true));
         cushionTopY = extracted.cushionTopY;
         cushionCenterZ = extracted.cushionCenterZ;
         chairTopY = extracted.chairTopY;
@@ -591,16 +581,13 @@ function SketchfabGlbStage({
           s.chairSlot.clear();
           s.chairSlot.add(extracted.chair.clone(true));
           s.anchor.y = s.group.position.y + Math.max(1.48, chairTopY + 0.34);
-          // Re-seat any occupant that mounted before the chair GLB finished loading
           s.appliedKey = null;
         }
         setLoading(false);
-      },
-      undefined,
-      () => {
+      })
+      .catch(() => {
         if (!disposed) propsRef.current.onFallback();
-      }
-    );
+      });
 
     const mountThumbnailCard = (slot: SeatSlot, thumbUrl: string, fallbackName: string, isRoundedPhoto: boolean) => {
       const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
@@ -700,12 +687,11 @@ function SketchfabGlbStage({
 
       if (!charFailed && !loadingCharUids.has(charPreset.uid)) {
         loadingCharUids.add(charPreset.uid);
-        gltfLoader.load(
-          `/api/sketchfab/model/${charPreset.uid}`,
-          (gltf) => {
+        loadGlbAsset(charPreset.uid)
+          .then((asset) => {
             loadingCharUids.delete(charPreset.uid);
             if (disposed) return;
-            const m = gltf.scene;
+            const m = SkeletonUtils.clone(asset.scene);
             m.updateMatrixWorld(true);
             const b = new THREE.Box3().setFromObject(m);
             const sz = new THREE.Vector3();
@@ -715,20 +701,18 @@ function SketchfabGlbStage({
             const sc = sz.y > 0 ? 1.18 / sz.y : 1;
             m.scale.setScalar(sc);
             m.position.set(-c.x * sc, -b.min.y * sc, -c.z * sc);
-            charTemplateCache.set(charPreset.uid, { scene: m, clips: gltf.animations || [] });
+            charTemplateCache.set(charPreset.uid, { scene: m, clips: asset.clips });
             for (const s of seats) {
               if (s.appliedKey?.includes(`sf:${charPreset.uid}:`)) s.appliedKey = null;
             }
-          },
-          undefined,
-          () => {
+          })
+          .catch(() => {
             loadingCharUids.delete(charPreset.uid);
             failedCharUids.add(charPreset.uid);
             for (const s of seats) {
               if (s.appliedKey?.includes(`sf:${charPreset.uid}:wait`)) s.appliedKey = null;
             }
-          }
-        );
+          });
       }
     };
 
@@ -789,7 +773,7 @@ function SketchfabGlbStage({
     const tick = (timestamp?: number) => {
       if (disposed) return;
       rafId = requestAnimationFrame(tick);
-      if (pausedRef.current) return;
+      if (pausedRef.current || document.hidden) return;
 
       timer.update(timestamp);
       const delta = Math.min(0.05, timer.getDelta());
@@ -864,9 +848,10 @@ function SketchfabGlbStage({
       <div ref={containerRef} className="absolute inset-0 w-full h-full" />
       {loading && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <span className="px-3 py-1 rounded-full bg-[#17090C]/90 border border-white/15 text-[11px] font-semibold text-[#F5DABF]">
-            Chargement des modèles Sketchfab 3D…
-          </span>
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#17090C]/90 border border-white/15 text-[11px] font-semibold text-[#F5DABF]">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>Chargement de la salle 3D…</span>
+          </div>
         </div>
       )}
       <button
@@ -949,32 +934,6 @@ export const CinemaSeats3D = memo(function CinemaSeats3D({
 }: CinemaSeats3DProps) {
   const [viewMode, setViewMode] = useState<ViewMode>('seats');
   const [activeRoomModelId, setActiveRoomModelId] = useState<string>(SKETCHFAB_ROOM_MODELS[0].id);
-  const [glbEnabled, setGlbEnabled] = useState(false);
-
-  // Subtle interactive perspective orbit for the Sketchfab amphitheater seat rows
-  const [orbit, setOrbit] = useState({ rotX: 16, rotY: 0, zoom: 1 });
-  const dragRef = useRef<{ active: boolean; x: number; y: number; moved: boolean }>({
-    active: false,
-    x: 0,
-    y: 0,
-    moved: false,
-  });
-
-  // Automatically enable native Three.js GLB stage ONLY when SKETCHFAB_API_TOKEN is configured server-side
-  useEffect(() => {
-    let active = true;
-    fetch('/api/sketchfab/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { configured?: boolean } | null) => {
-        if (active && data?.configured) {
-          setGlbEnabled(true);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const totalSeats = useMemo(() => {
     const maxOccupiedIdx = seated.reduce(
@@ -992,29 +951,12 @@ export const CinemaSeats3D = memo(function CinemaSeats3D({
     return map;
   }, [seated]);
 
-  const perRow = totalSeats <= 6 ? totalSeats : totalSeats <= 12 ? 6 : totalSeats <= 24 ? 8 : 10;
-  const rowsCount = Math.max(1, Math.ceil(totalSeats / perRow));
   const activeRoomModel =
     SKETCHFAB_ROOM_MODELS.find((m) => m.id === activeRoomModelId) ?? SKETCHFAB_ROOM_MODELS[0];
 
-  // Dynamic seat sizing so large rooms (up to 50 seats) stay crisp and never overflow
-  const seatWidthClass =
-    perRow >= 10
-      ? 'w-[50px] sm:w-[62px] lg:w-[68px]'
-      : perRow >= 8
-        ? 'w-[56px] sm:w-[70px] lg:w-[78px]'
-        : 'w-[68px] sm:w-[86px] lg:w-[98px]';
-
-  const chairHeightClass =
-    perRow >= 10
-      ? 'h-[62px] sm:h-[76px] lg:h-[84px]'
-      : perRow >= 8
-        ? 'h-[70px] sm:h-[86px] lg:h-[94px]'
-        : 'h-[82px] sm:h-[102px] lg:h-[114px]';
-
   return (
     <div className="relative w-full h-[245px] sm:h-[275px] md:h-full md:flex-1 min-h-[225px] md:min-h-[175px] overflow-hidden rounded-[18px] bg-gradient-to-b from-[#13060A]/60 via-[#0E0508]/75 to-[#060204]/90 border border-white/10">
-      {/* Top-right compact view switcher: Sièges <-> Salle 3D (Sketchfab live) */}
+      {/* Top-right compact view switcher: Sièges 3D <-> Salle 3D */}
       <div className="absolute top-2 right-2.5 z-30 flex items-center gap-1.5">
         <div className="inline-flex items-center p-0.5 rounded-full bg-[#17090C]/92 border border-white/15">
           <button
@@ -1042,20 +984,9 @@ export const CinemaSeats3D = memo(function CinemaSeats3D({
             <span>Salle 3D</span>
           </button>
         </div>
-
-        {viewMode === 'seats' && !glbEnabled && (
-          <button
-            type="button"
-            onClick={() => setOrbit({ rotX: 16, rotY: 0, zoom: 1 })}
-            title="Recentrer les sièges"
-            className="min-h-[30px] px-2 py-1 rounded-full bg-[#17090C]/92 border border-white/15 text-white/80 hover:text-white hover:border-[#F5DABF]/50 inline-flex items-center cursor-pointer"
-          >
-            <RotateCcw className="w-3 h-3" />
-          </button>
-        )}
       </div>
 
-      {/* Mode 1: Real Live Sketchfab 3D Cinema Room / Chair Viewer (paused/unmounted during fullscreen) */}
+      {/* Mode 1: Direct WebGL 3D Cinema Room / Chair Viewer (paused/unmounted during fullscreen) */}
       {viewMode === 'room3d' && !paused && (
         <div className="relative w-full h-full">
           <div className="absolute top-2 left-2.5 z-30 flex items-center gap-1">
@@ -1077,18 +1008,15 @@ export const CinemaSeats3D = memo(function CinemaSeats3D({
 
           <SketchfabLiveViewport
             uid={activeRoomModel.uid}
-            thumbUrl={activeRoomModel.thumbUrl}
             name={activeRoomModel.name}
-            priority="high"
             interactive
-            showMoveButton
             className="w-full h-full"
           />
         </div>
       )}
 
-      {/* Mode 2: Server-backed real Sketchfab GLB Three.js Stage (when SKETCHFAB_API_TOKEN is configured) */}
-      {viewMode === 'seats' && glbEnabled && (
+      {/* Mode 2 (Default Immediate): Direct Real 3D WebGL Cinema Chairs & Seated 3D Characters */}
+      {viewMode === 'seats' && (
         <SketchfabGlbStage
           totalSeats={totalSeats}
           seatedMap={seatedMap}
@@ -1102,218 +1030,10 @@ export const CinemaSeats3D = memo(function CinemaSeats3D({
           paused={paused}
           onMoveSeat={onMoveSeat}
           onSelectMember={onSelectMember}
-          onFallback={() => setGlbEnabled(false)}
+          onFallback={() => {
+            // Stay on 3D view — never revert to old static 2D seat images
+          }}
         />
-      )}
-
-      {/* Mode 3 (Default Instant): Real Sketchfab Red Cinema Chair Amphitheater with Seated Sketchfab Characters */}
-      {viewMode === 'seats' && !glbEnabled && (
-        <div
-          className="relative w-full h-full flex flex-col items-center justify-center overflow-hidden select-none cursor-grab active:cursor-grabbing px-2 pt-8 pb-2"
-          style={{ perspective: '1050px' }}
-          onPointerDown={(e) => {
-            dragRef.current = { active: true, x: e.clientX, y: e.clientY, moved: false };
-          }}
-          onPointerMove={(e) => {
-            if (!dragRef.current.active) return;
-            const dx = e.clientX - dragRef.current.x;
-            const dy = e.clientY - dragRef.current.y;
-            if (Math.hypot(dx, dy) > 5) dragRef.current.moved = true;
-            dragRef.current.x = e.clientX;
-            dragRef.current.y = e.clientY;
-            setOrbit((prev) => ({
-              ...prev,
-              rotY: Math.max(-28, Math.min(28, prev.rotY + dx * 0.25)),
-              rotX: Math.max(4, Math.min(34, prev.rotX - dy * 0.2)),
-            }));
-          }}
-          onPointerUp={() => {
-            dragRef.current.active = false;
-          }}
-          onPointerLeave={() => {
-            dragRef.current.active = false;
-          }}
-          onWheel={(e) => {
-            setOrbit((prev) => ({
-              ...prev,
-              zoom: Math.max(0.75, Math.min(1.35, prev.zoom - e.deltaY * 0.0007)),
-            }));
-          }}
-        >
-          {/* Subtle glowing cinema carpet stage line */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-10 bottom-2 h-8 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(217,38,56,0.28),transparent_72%)]"
-          />
-
-          <div
-            className="flex flex-col items-center justify-center gap-2 sm:gap-3 transition-transform duration-75 max-w-full"
-            style={{
-              transform: `scale(${orbit.zoom}) rotateX(${orbit.rotX}deg) rotateY(${orbit.rotY}deg)`,
-              transformStyle: 'preserve-3d',
-            }}
-          >
-            {Array.from({ length: rowsCount }, (_, rIdx) => {
-              const seatsInRow = Math.min(perRow, totalSeats - rIdx * perRow);
-              const aisleAfter = perRow >= 6 ? Math.floor(seatsInRow / 2) - 1 : -1;
-              return (
-                <div
-                  key={rIdx}
-                  className="relative flex items-end justify-center gap-1 sm:gap-2 px-3 sm:px-6 pb-2 border-b border-[#F5DABF]/25 shadow-[0_8px_18px_rgba(0,0,0,0.55)]"
-                  style={{
-                    transform: `translateZ(${(rowsCount - 1 - rIdx) * 14}px)`,
-                    transformStyle: 'preserve-3d',
-                  }}
-                >
-                  {/* Warm cinema aisle LED strip */}
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute bottom-0 inset-x-4 h-[2px] rounded-full bg-gradient-to-r from-transparent via-[#F5DABF]/55 to-transparent"
-                  />
-
-                  {Array.from({ length: seatsInRow }, (_, cIdx) => {
-                    const seatIdx = rIdx * perRow + cIdx;
-                    const mem = seatedMap.get(seatIdx);
-                    const charPreset =
-                      mem && CinemaSeatCharacterAllowed(mem, myUserId, myCanUse3D)
-                        ? resolveCharacterByAvatarUrl(mem.profile.avatar_url)
-                        : undefined;
-                    const isMe = mem?.user_id === myUserId;
-                    const isOwner = mem?.user_id === hostId;
-                    const isCohost = mem?.role === 'cohost';
-                    const isSpeaking = mem ? !!speakingMap[mem.user_id] : false;
-                    const isTargeted = mem ? audioMode === 'users' && audioTargets.includes(mem.user_id) : false;
-                    const seatCode = `${String.fromCharCode(65 + rIdx)}${cIdx + 1}`;
-                    const centeredOffset = cIdx - (seatsInRow - 1) / 2;
-
-                    return (
-                      <React.Fragment key={seatIdx}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (dragRef.current.moved) return;
-                            if (!mem) onMoveSeat(seatIdx);
-                            else onSelectMember(mem);
-                          }}
-                          title={
-                            mem
-                              ? `${mem.profile.display_name}${charPreset ? ` · ${charPreset.name} (cliquer pour animer en 3D)` : ''}`
-                              : `S'asseoir · ${seatCode}`
-                          }
-                          className={`group relative flex flex-col items-center cursor-pointer transition-transform duration-150 hover:-translate-y-1.5 ${seatWidthClass} ${
-                            cIdx === aisleAfter ? 'mr-2 sm:mr-5' : ''
-                          }`}
-                          style={{
-                            transform: `translateZ(${Math.abs(centeredOffset) * 3}px)`,
-                          }}
-                        >
-                          {/* Name pill for occupied seat */}
-                          {mem && (
-                            <span
-                              className={`mb-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold whitespace-nowrap flex items-center gap-0.5 border z-20 max-w-[92px] ${
-                                isSpeaking
-                                  ? 'bg-[#6C151E] border-[#F5DABF] text-white shadow-[0_0_12px_rgba(245,218,191,0.55)]'
-                                  : isMe
-                                    ? 'bg-[#2C1016]/95 border-[#F5DABF]/75 text-white'
-                                    : 'bg-black/85 border-white/25 text-white/90'
-                              }`}
-                            >
-                              {isOwner && <Crown className="w-2.5 h-2.5 fill-[#F5DABF] text-[#F5DABF] shrink-0" />}
-                              {!isOwner && isCohost && (
-                                <Star className="w-2.5 h-2.5 fill-[#F5DABF] text-[#F5DABF] shrink-0" />
-                              )}
-                              <span className="truncate">{isMe ? youLabel : mem.profile.display_name}</span>
-                              {!mem.mic_enabled && <MicOff className="w-2.5 h-2.5 text-[#E0745E] shrink-0" />}
-                              {isTargeted && <Ear className="w-2.5 h-2.5 text-[#F5DABF] shrink-0" />}
-                            </span>
-                          )}
-
-                          {/* Real Sketchfab Red Cinema Chair */}
-                          <div className={`relative w-full ${chairHeightClass} flex items-end justify-center`}>
-                            <img
-                              src={SKETCHFAB_SEAT_THUMB}
-                              alt={`Fauteuil ${seatCode}`}
-                              draggable={false}
-                              className={`w-full h-full object-contain transition-all duration-200 ${
-                                isSpeaking
-                                  ? 'brightness-115 drop-shadow-[0_0_14px_rgba(245,218,191,0.65)]'
-                                  : isMe
-                                    ? 'brightness-110 drop-shadow-[0_6px_14px_rgba(225,45,62,0.55)]'
-                                    : mem
-                                      ? 'brightness-95 drop-shadow-[0_8px_12px_rgba(0,0,0,0.75)]'
-                                      : 'brightness-85 group-hover:brightness-110 drop-shadow-[0_8px_12px_rgba(0,0,0,0.7)]'
-                              }`}
-                            />
-
-                            {/* Empty seat label */}
-                            {!mem && (
-                              <span className="pointer-events-none absolute top-[28%] left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/55 text-[9px] font-bold text-[#F5DABF]/90 group-hover:bg-[#6C151E] group-hover:text-white transition-colors">
-                                {seatCode}
-                              </span>
-                            )}
-
-                            {/* Occupied Seat: Sketchfab 3D Character (animated!) vs Profile Photo ONLY */}
-                            {mem && (
-                              <div className="pointer-events-none absolute inset-0 flex items-center justify-center pt-1.5">
-                                {charPreset ? (
-                                  <div
-                                    key={`${mem.user_id}-${charPreset.uid}`}
-                                    className="animate-seat-drop-in relative flex flex-col items-center"
-                                  >
-                                    <div
-                                      className={`relative rounded-[14px] p-0.5 bg-gradient-to-b from-[#F5DABF]/80 via-[#6C151E]/60 to-black/80 shadow-[0_8px_18px_rgba(0,0,0,0.85)] ${
-                                        isSpeaking ? 'animate-seat-char-speaking' : 'animate-seat-char-idle'
-                                      }`}
-                                      style={{ animationDelay: `${(seatIdx % 5) * -0.7}s` }}
-                                    >
-                                      <img
-                                        src={charPreset.thumbUrl}
-                                        alt={charPreset.name}
-                                        draggable={false}
-                                        className={`rounded-[12px] object-cover bg-[#120d11] ${
-                                          perRow >= 8
-                                            ? 'w-[34px] h-[42px] sm:w-[44px] sm:h-[52px]'
-                                            : 'w-[42px] h-[52px] sm:w-[54px] sm:h-[64px]'
-                                        }`}
-                                      />
-                                      <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-[#6C151E] border border-[#F5DABF]/70 flex items-center justify-center text-[#F5DABF]">
-                                        <Sparkles className="w-2.5 h-2.5" />
-                                      </span>
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <div
-                                    key={`${mem.user_id}-photo`}
-                                    className={`animate-seat-drop-in ${
-                                      isSpeaking ? 'animate-seat-char-speaking' : ''
-                                    }`}
-                                  >
-                                    <CharacterAvatar
-                                      avatarUrl={mem.profile.avatar_url}
-                                      displayName={mem.profile.display_name}
-                                      size={perRow >= 8 ? 30 : 38}
-                                      className={`shadow-[0_6px_14px_rgba(0,0,0,0.85)] ${
-                                        isSpeaking
-                                          ? 'ring-2 ring-[#F5DABF]'
-                                          : isMe
-                                            ? 'ring-2 ring-white/85'
-                                            : 'ring-1 ring-[#F5DABF]/60'
-                                      }`}
-                                    />
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        </button>
-                      </React.Fragment>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-        </div>
       )}
     </div>
   );

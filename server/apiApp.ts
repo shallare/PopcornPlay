@@ -7,6 +7,15 @@ import { Readable } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
 import nodemailer from 'nodemailer';
 import { resolveAnimeEpisode, searchAnimeSama } from './animeSama.js';
+import {
+  fetchWithSafeRedirects,
+  resolveAutoFlixStream,
+  rewriteHlsPlaylist,
+  sanitizeHeaderUrl,
+  searchAutoFlix,
+  stripTinyPngPrefix,
+  validateAutoFlixUrl,
+} from './autoflix.js';
 
 if (typeof process.loadEnvFile === 'function') {
   try {
@@ -1330,6 +1339,15 @@ export function createApiApp() {
 
     try {
       const details = await tmdbFetch<{
+        id?: number;
+        title?: string;
+        name?: string;
+        overview?: string;
+        poster_path?: string | null;
+        backdrop_path?: string | null;
+        release_date?: string;
+        first_air_date?: string;
+        vote_average?: number;
         runtime?: number;
         episode_run_time?: number[];
         number_of_seasons?: number;
@@ -1437,7 +1455,18 @@ export function createApiApp() {
               }))
           : [];
 
+      const releaseRaw = details.release_date || details.first_air_date || '';
+      const releaseYear = Number.parseInt(releaseRaw.slice(0, 4), 10);
       res.json({
+        id: `tmdb-${type}-${id}`,
+        tmdbNumericId: id,
+        contentType: type,
+        title: details.title || details.name || undefined,
+        overview: details.overview || '',
+        posterUrl: details.poster_path ? `${TMDB_IMG_POSTER}${details.poster_path}` : undefined,
+        backdropUrl: details.backdrop_path ? `${TMDB_IMG_BACKDROP}${details.backdrop_path}` : undefined,
+        releaseYear: Number.isFinite(releaseYear) ? releaseYear : undefined,
+        rating: typeof details.vote_average === 'number' ? Number(details.vote_average.toFixed(1)) : undefined,
         runtimeMinutes: details.runtime || details.episode_run_time?.[0] || undefined,
         seasonsCount: details.number_of_seasons || undefined,
         seasons,
@@ -1611,7 +1640,16 @@ export function createApiApp() {
             ? 'vf'
             : 'vostfr';
 
-    const [imdbId, archiveMp4, tmdbYt, animeResolved] = await Promise.all([
+    const preferredAutoFlixLang: 'vf' | 'vostfr' | 'vo' =
+      req.query.animeVersion === 'vostfr'
+        ? 'vostfr'
+        : req.query.animeVersion === 'vf'
+          ? 'vf'
+          : lang === 'fr-FR'
+            ? 'vf'
+            : 'vo';
+
+    const [imdbId, archiveMp4, tmdbYt, animeResolved, autoflixResolved] = await Promise.all([
       tmdbId ? fetchTmdbImdbId(mediaType, tmdbId) : Promise.resolve(null),
       !tmdbId ? resolveArchiveMp4(title) : Promise.resolve(null),
       !passedYt && tmdbId ? fetchYoutubeTrailerKey(mediaType, tmdbId, lang) : Promise.resolve(null),
@@ -1627,6 +1665,18 @@ export function createApiApp() {
             new Promise<null>((r) => setTimeout(() => r(null), 5500)),
           ])
         : Promise.resolve(null),
+      tmdbId && title
+        ? Promise.race([
+            resolveAutoFlixStream({
+              title,
+              type: mediaType,
+              season,
+              episode,
+              lang: preferredAutoFlixLang,
+            }).catch(() => null),
+            new Promise<null>((r) => setTimeout(() => r(null), 12000)),
+          ])
+        : Promise.resolve(null),
     ]);
 
     const cinebySpecId = tmdbId
@@ -1635,7 +1685,10 @@ export function createApiApp() {
         : imdbId || String(tmdbId)
       : null;
 
-    const cinebyHls = cinebySpecId ? await resolveCinebyHls(cinebySpecId) : null;
+    const cinebyHls =
+      cinebySpecId && !(autoflixResolved?.ok && autoflixResolved.stream)
+        ? await resolveCinebyHls(cinebySpecId)
+        : null;
 
     const ytKey = passedYt || tmdbYt || '';
     const fallbackMp4Url = archiveMp4 ?? sampleUrl;
@@ -1705,65 +1758,92 @@ export function createApiApp() {
       subtitleTracks?: { lang: string; label: string; src: string }[];
     };
 
-    // Single unified primary PopcornPlay MP4 player
-    const primaryPopcornSource: SourceOption = cinebyHls
-      ? {
-          id: 'direct',
-          label: 'PopcornPlay MP4 (Lecteur Natif · Contrôle Hôte)',
-          shortLabel: 'PopcornPlay MP4',
-          sourceType: 'stream_url',
-          url: cinebyHls.url,
-          hostControl: 'full',
-          quality: `${cinebyHls.qualities[0]?.label || '1080p'} HD`,
-          note: 'Lecteur natif PopcornPlay · Qualité, sous-titres FR/EN/ES & synchro Hôte sans pub',
-          languageCategory: 'multi',
-          languageLabel: 'Multilingue (Sous-titres FR / EN / ES)',
-          qualities: cinebyHls.qualities,
-          audioLanguages: [
-            { code: 'fr', label: 'Français (VF / ST)' },
-            { code: 'en', label: 'English (VO)' },
-            { code: 'es', label: 'Español' },
-          ],
-          subtitleTracks,
-        }
-      : !tmdbId
+    // Single unified primary PopcornPlay MP4 player (AutoFlix-CLI + Video.js HTML5/JS)
+    const primaryPopcornSource: SourceOption =
+      autoflixResolved?.ok && autoflixResolved.stream
         ? {
             id: 'direct',
-            label: 'PopcornPlay MP4 (Lecteur Natif · Contrôle Hôte)',
+            label: `PopcornPlay MP4 (Video.js · AutoFlix ${autoflixResolved.stream.lang})`,
             shortLabel: 'PopcornPlay MP4',
             sourceType: 'stream_url',
-            url: fallbackMp4Url,
+            url: autoflixResolved.stream.proxiedUrl,
             hostControl: 'full',
-            quality: '1080p MP4',
-            note: 'Lecteur HTML5 PopcornPlay · Pistes VTT & Synchro exacte sans pub',
+            quality: autoflixResolved.stream.quality,
+            note: `AutoFlix (${autoflixResolved.stream.provider} · ${autoflixResolved.stream.playerName}) · Video.js HTML5 & Synchro Hôte`,
             languageCategory: 'multi',
-            languageLabel: 'Multilingue (FR / EN / ES)',
-            qualities: mp4Qualities,
-            audioLanguages: [
-              { code: 'fr', label: 'Français (VF)' },
-              { code: 'en', label: 'English (VO)' },
-              { code: 'es', label: 'Español' },
+            languageLabel: `${autoflixResolved.stream.lang} · Video.js / AutoFlix`,
+            qualities: [
+              { label: autoflixResolved.stream.quality, url: autoflixResolved.stream.proxiedUrl },
+              ...(autoflixResolved.alternatives ?? []).map((alt) => ({
+                label: `${alt.playerName} (${alt.lang})`,
+                url: alt.proxiedUrl,
+              })),
             ],
-            subtitleTracks,
-          }
-        : {
-            id: 'direct',
-            label: 'PopcornPlay MP4 (Lecteur Principal · Contrôle Hôte)',
-            shortLabel: 'PopcornPlay MP4',
-            sourceType: 'embed_url',
-            url: cineflixEmbedUrl,
-            hostControl: 'full',
-            quality: '1080p / 4K',
-            note: 'Lecteur principal PopcornPlay · Interface FR, sous-titres FR & contrôle Hôte',
-            languageCategory: 'multi',
-            languageLabel: 'Français & Multilingue (25 serveurs)',
             audioLanguages: [
               { code: 'fr', label: 'Français (VF / ST)' },
               { code: 'en', label: 'English (VO)' },
               { code: 'es', label: 'Español' },
             ],
             subtitleTracks,
-          };
+          }
+        : cinebyHls
+          ? {
+              id: 'direct',
+              label: 'PopcornPlay MP4 (Video.js · Contrôle Hôte)',
+              shortLabel: 'PopcornPlay MP4',
+              sourceType: 'stream_url',
+              url: cinebyHls.url,
+              hostControl: 'full',
+              quality: `${cinebyHls.qualities[0]?.label || '1080p'} HD`,
+              note: 'Lecteur Video.js PopcornPlay · Qualité, sous-titres FR/EN/ES & synchro Hôte sans pub',
+              languageCategory: 'multi',
+              languageLabel: 'Multilingue (Sous-titres FR / EN / ES)',
+              qualities: cinebyHls.qualities,
+              audioLanguages: [
+                { code: 'fr', label: 'Français (VF / ST)' },
+                { code: 'en', label: 'English (VO)' },
+                { code: 'es', label: 'Español' },
+              ],
+              subtitleTracks,
+            }
+          : !tmdbId
+            ? {
+                id: 'direct',
+                label: 'PopcornPlay MP4 (Video.js · Contrôle Hôte)',
+                shortLabel: 'PopcornPlay MP4',
+                sourceType: 'stream_url',
+                url: fallbackMp4Url,
+                hostControl: 'full',
+                quality: '1080p MP4',
+                note: 'Lecteur Video.js HTML5 PopcornPlay · Pistes VTT & Synchro exacte sans pub',
+                languageCategory: 'multi',
+                languageLabel: 'Multilingue (FR / EN / ES)',
+                qualities: mp4Qualities,
+                audioLanguages: [
+                  { code: 'fr', label: 'Français (VF)' },
+                  { code: 'en', label: 'English (VO)' },
+                  { code: 'es', label: 'Español' },
+                ],
+                subtitleTracks,
+              }
+            : {
+                id: 'direct',
+                label: 'PopcornPlay MP4 (Video.js · AutoFlix)',
+                shortLabel: 'PopcornPlay MP4',
+                sourceType: 'stream_url',
+                url: 'autoflix://pending',
+                hostControl: 'full',
+                quality: '1080p HD',
+                note: 'Lecteur Video.js HTML5 PopcornPlay · Résolution directe AutoFlix & contrôle Hôte',
+                languageCategory: 'multi',
+                languageLabel: 'Français & VO · Video.js / AutoFlix',
+                audioLanguages: [
+                  { code: 'fr', label: 'Français (VF / ST)' },
+                  { code: 'en', label: 'English (VO)' },
+                  { code: 'es', label: 'Español' },
+                ],
+                subtitleTracks,
+              };
 
     const sources: SourceOption[] = [primaryPopcornSource];
 
@@ -2140,7 +2220,7 @@ export function createApiApp() {
     const serveCachedFile = (filePath: string) => {
       const stat = fs.statSync(filePath);
       res.setHeader('Content-Type', 'model/gltf-binary');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
       res.setHeader('Content-Length', String(stat.size));
       const stream = fs.createReadStream(filePath);
       stream.on('error', () => {
@@ -2220,7 +2300,7 @@ export function createApiApp() {
         let failed = false;
 
         res.setHeader('Content-Type', 'model/gltf-binary');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
         res.setHeader('Content-Length', String(contentLen));
 
         const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
@@ -2560,6 +2640,196 @@ export function createApiApp() {
       res.status(data.ok ? 200 : 404).json(data);
     } catch {
       res.status(502).json({ ok: false, error: 'Erreur lors de la résolution PopcornPlay Anime.' });
+    }
+  });
+
+  // ============================================================
+  // PopcornPlay MP4 (powered by AutoFlix-CLI + Video.js HTML5/JS)
+  // ============================================================
+
+  app.get('/api/autoflix/search', async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+    const providerRaw = typeof req.query.provider === 'string' ? req.query.provider.trim() : 'all';
+    const provider: 'all' | 'coflix' | 'french-stream' =
+      providerRaw === 'coflix' || providerRaw === 'french-stream' ? providerRaw : 'all';
+    if (!q) {
+      res.status(400).json({ ok: false, results: [], error: 'Paramètre q manquant.' });
+      return;
+    }
+    try {
+      const results = await searchAutoFlix(q, provider);
+      res.json({ ok: true, results });
+    } catch {
+      res.status(502).json({ ok: false, results: [], error: 'Recherche AutoFlix temporairement indisponible.' });
+    }
+  });
+
+  app.get('/api/autoflix/resolve', async (req, res) => {
+    const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 120) : '';
+    const type: 'movie' | 'tv' = req.query.type === 'tv' ? 'tv' : 'movie';
+    const seasonRaw = typeof req.query.season === 'string' ? Number.parseInt(req.query.season, 10) : 1;
+    const episodeRaw = typeof req.query.episode === 'string' ? Number.parseInt(req.query.episode, 10) : 1;
+    const langRaw = typeof req.query.lang === 'string' ? req.query.lang.trim().toLowerCase() : 'vf';
+    const lang: 'vf' | 'vostfr' | 'vo' =
+      langRaw === 'vostfr' ? 'vostfr' : langRaw === 'vo' || langRaw === 'en' ? 'vo' : 'vf';
+
+    if (!title) {
+      res.status(400).json({ ok: false, error: 'Paramètre title manquant.' });
+      return;
+    }
+    try {
+      const data = await resolveAutoFlixStream({
+        title,
+        type,
+        season: Number.isFinite(seasonRaw) ? seasonRaw : 1,
+        episode: Number.isFinite(episodeRaw) ? episodeRaw : 1,
+        lang,
+      });
+      res.status(data.ok ? 200 : 404).json(data);
+    } catch {
+      res.status(502).json({ ok: false, error: 'Erreur lors de la résolution AutoFlix.' });
+    }
+  });
+
+  app.get('/api/autoflix/proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const rawRef = typeof req.query.referer === 'string' ? req.query.referer.trim() : '';
+    const rawOrigin = typeof req.query.origin === 'string' ? req.query.origin.trim() : '';
+    const isSeg = req.query.seg === '1';
+
+    if (!rawUrl) {
+      res.status(400).json({ ok: false, error: 'Paramètre url manquant.' });
+      return;
+    }
+
+    const validated = await validateAutoFlixUrl(rawUrl);
+    if (!validated) {
+      res.status(403).json({ ok: false, error: 'URL non autorisée.' });
+      return;
+    }
+
+    const safeReferer = sanitizeHeaderUrl(rawRef);
+    const safeOriginUrl = sanitizeHeaderUrl(rawOrigin);
+    const safeOrigin = safeOriginUrl ? new URL(safeOriginUrl).origin : null;
+    const upstreamHeaders: Record<string, string> = {
+      Accept: '*/*',
+    };
+    if (safeReferer) upstreamHeaders.Referer = safeReferer;
+    if (safeOrigin) upstreamHeaders.Origin = safeOrigin;
+
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/i.test(rangeHeader.trim())) {
+      upstreamHeaders.Range = rangeHeader.trim();
+    }
+
+    try {
+      const { response, finalUrl } = await fetchWithSafeRedirects(validated.toString(), {
+        headers: upstreamHeaders,
+        timeoutMs: 15000,
+      });
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      const looksLikePlaylist =
+        !isSeg &&
+        (/\.m3u8(\?|$)/i.test(finalUrl) ||
+          contentType.includes('mpegurl') ||
+          contentType.includes('x-mpegurl'));
+
+      // Restrict CORS to safe public GET media playback (no credentials)
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      if (!response.ok) {
+        res.status(response.status === 404 || response.status === 410 ? response.status : 502).end();
+        return;
+      }
+
+      if (looksLikePlaylist) {
+        const reader = response.body?.getReader();
+        if (!reader) {
+          res.status(502).end();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            total += value.byteLength;
+            if (total > 2 * 1024 * 1024) {
+              res.status(502).end();
+              return;
+            }
+            chunks.push(Buffer.from(value));
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        const text = Buffer.concat(chunks).toString('utf8');
+        if (text.trimStart().startsWith('#EXTM3U')) {
+          const rewritten = rewriteHlsPlaylist(text, finalUrl, safeReferer, safeOrigin);
+          res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.status(200).send(rewritten);
+          return;
+        }
+        // Not actually a playlist; forward raw bytes safely
+        res.setHeader('Content-Type', contentType || 'application/octet-stream');
+        res.status(200).send(Buffer.concat(chunks));
+        return;
+      }
+
+      // Check for PNG-wrapped MPEG-TS segment (common on minochinos/callistanise CDNs)
+      if (isSeg && (contentType.includes('image/png') || contentType.includes('octet-stream') || contentType.includes('text/html'))) {
+        const buf = Buffer.from(await response.arrayBuffer());
+        const cleaned = stripTinyPngPrefix(buf);
+        const segType =
+          /\.m4s(\?|$)/i.test(finalUrl)
+            ? 'video/iso.segment'
+            : /\.mp4(\?|$)/i.test(finalUrl)
+              ? 'video/mp4'
+              : /\.key(\?|$)/i.test(finalUrl)
+                ? 'application/octet-stream'
+                : 'video/mp2t';
+        res.setHeader('Content-Type', segType);
+        res.setHeader('Cache-Control', 'public, max-age=120');
+        res.status(200).send(cleaned);
+        return;
+      }
+
+      // Stream MP4 / WebM / TS segments directly with Range support
+      const passContentType = contentType.includes('text/html')
+        ? 'video/mp2t'
+        : contentType || (isSeg ? 'video/mp2t' : 'video/mp4');
+      res.setHeader('Content-Type', passContentType);
+      const acceptRanges = response.headers.get('accept-ranges');
+      const contentLength = response.headers.get('content-length');
+      const contentRange = response.headers.get('content-range');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      res.status(response.status);
+
+      if (!response.body) {
+        res.end();
+        return;
+      }
+      const nodeStream = Readable.fromWeb(response.body as import('node:stream/web').ReadableStream);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.end();
+      });
+      req.on('close', () => {
+        nodeStream.destroy();
+      });
+      nodeStream.pipe(res);
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({ ok: false, error: 'Flux vidéo temporairement inaccessible.' });
+      }
     }
   });
 

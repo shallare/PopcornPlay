@@ -13,13 +13,12 @@
   "dependencies": {
     "@tailwindcss/vite": "^4.1.0",
     "@types/express": "^5.0.6",
-    "@types/hls.js": "^0.13.3",
     "@types/nodemailer": "^8.0.2",
     "@types/three": "^0.187.0",
+    "@types/video.js": "^7.3.58",
     "@types/ws": "^8.18.2",
     "express": "^5.3.0",
     "firebase": "^13.5.0",
-    "hls.js": "^1.7.5",
     "lucide-react": "^0.511.0",
     "nodemailer": "^10.6.7",
     "react": "^19.0.0",
@@ -27,6 +26,7 @@
     "tailwindcss": "^4.1.0",
     "three": "^0.187.0",
     "tsx": "^4.23.15",
+    "video.js": "8",
     "ws": "^8.23.2"
   },
   "devDependencies": {

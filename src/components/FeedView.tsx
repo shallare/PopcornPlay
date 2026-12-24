@@ -9,6 +9,7 @@ import {
   MoreHorizontal,
   Play,
   Power,
+  Share2,
   SlidersHorizontal,
   Star,
   Trash2,
@@ -22,6 +23,7 @@ import { formatTime } from './Brand';
 import { CharacterAvatar } from './CharacterAvatar';
 import { STREAMING_PLATFORMS, usePopcorn } from '../store/usePopcornStore';
 import type { CatalogItem, Room } from '../types';
+import { shareWatchlistLink } from './SharedWatchlistModal';
 
 function resolvePlatform(item: CatalogItem, idx: number) {
   return item.platform ?? STREAMING_PLATFORMS[idx % STREAMING_PLATFORMS.length];
@@ -472,7 +474,7 @@ export function TitleModal({
                 </button>
 
                 <button
-                  onClick={() => toggleWatchlist(activeItem.id)}
+                  onClick={() => toggleWatchlist(activeItem)}
                   className={`px-4 py-2.5 rounded-full text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 backdrop-blur-md border border-white/20 transition-colors cursor-pointer ${
                     saved ? 'bg-[#6C151E] text-white' : 'bg-white/15 text-white hover:bg-white/25'
                   }`}
@@ -522,7 +524,7 @@ export function TitleModal({
             </button>
 
             <button
-              onClick={() => toggleWatchlist(activeItem.id)}
+              onClick={() => toggleWatchlist(activeItem)}
               className={`min-h-[42px] px-4 py-2.5 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1.5 backdrop-blur-md border border-white/20 transition-colors cursor-pointer shrink-0 ${
                 saved ? 'bg-[#6C151E] text-white' : 'bg-white/15 text-white hover:bg-white/25'
               }`}
@@ -685,6 +687,7 @@ export function FeedView({
     rooms,
     catalog,
     watchlistIds,
+    myListItems,
     continueWatching,
     joinRoom,
     endRoom,
@@ -693,6 +696,8 @@ export function FeedView({
     requestedRoomIds,
     resumeWatching,
     toggleWatchlist,
+    buildShareListUrl,
+    setActiveTab,
     searchQuery,
     setSearchQuery,
     homeFilter,
@@ -700,6 +705,7 @@ export function FeedView({
     selectedPlatform,
     setSelectedPlatform,
   } = usePopcorn();
+  const [listSharedFeedback, setListSharedFeedback] = useState(false);
 
   const [heroIdx, setHeroIdx] = useState(0);
   const [selectedTitle, setSelectedTitle] = useState<CatalogItem | null>(null);
@@ -722,10 +728,12 @@ export function FeedView({
     () => rooms.filter((r) => r.status === 'scheduled'),
     [rooms]
   );
-  const myListItems = useMemo(
-    () => catalog.filter((c) => watchlistIds.includes(c.id)),
-    [catalog, watchlistIds]
-  );
+  const handleShareMyList = async () => {
+    const url = buildShareListUrl();
+    await shareWatchlistLink(url, profile?.display_name);
+    setListSharedFeedback(true);
+    window.setTimeout(() => setListSharedFeedback(false), 2200);
+  };
 
   const q = searchQuery.trim().toLowerCase();
 
@@ -1191,7 +1199,7 @@ export function FeedView({
                   </button>
 
                   <button
-                    onClick={() => toggleWatchlist(hero.id)}
+                    onClick={() => toggleWatchlist(hero)}
                     className={`min-h-[40px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold backdrop-blur-md border border-white/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       heroSaved
                         ? 'bg-[#6C151E] text-white'
@@ -1426,6 +1434,18 @@ export function FeedView({
 
         {/* Horizontal Scrollable Genre / Category Selector */}
         <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('library')}
+            className={`px-3 py-1.5 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+              myListItems.length > 0
+                ? 'bg-[#6C151E]/85 text-[#F5DABF] ring-1 ring-[#F5DABF]/45 hover:bg-[#6C151E]'
+                : 'glass-clear text-white/80 hover:bg-white/15 hover:text-white'
+            }`}
+          >
+            <Bookmark className="w-3 h-3" />
+            <span>{t.feed.myList}{myListItems.length > 0 ? ` (${myListItems.length})` : ''}</span>
+          </button>
           {currentFilterChips.map((cat) => {
             const active = selectedHomeCategory === cat;
             return (
@@ -1453,13 +1473,25 @@ export function FeedView({
         ) : (
           <div className="space-y-5 pt-1">
             {myListItems.length > 0 && !hasActiveFilter && (
-              <PosterRow
-                title={t.feed.myList}
-                items={myListItems}
-                maxItems={24}
-                onOpen={setSelectedTitle}
-                onQuickRoom={onSelectCatalogForRoom}
-              />
+              <div className="space-y-2">
+                <div className="flex items-center justify-end gap-2 px-0.5 -mb-7 relative z-10 pointer-events-none">
+                  <button
+                    type="button"
+                    onClick={() => void handleShareMyList()}
+                    className="pointer-events-auto px-3 py-1 rounded-full glass-clear hover:bg-white/20 text-[11px] font-semibold text-[#F5DABF] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {listSharedFeedback ? <Check className="w-3 h-3 text-[#5BC98A]" /> : <Share2 className="w-3 h-3" />}
+                    <span>{listSharedFeedback ? 'Lien copié' : 'Partager ma liste'}</span>
+                  </button>
+                </div>
+                <PosterRow
+                  title={t.feed.myList}
+                  items={myListItems}
+                  maxItems={40}
+                  onOpen={setSelectedTitle}
+                  onQuickRoom={onSelectCatalogForRoom}
+                />
+              </div>
             )}
 
             <PosterRow

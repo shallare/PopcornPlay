@@ -198,11 +198,8 @@ export function ProfileView() {
             <div className="rounded-[22px] p-0.5 ring-2 ring-[#F5DABF]/50 gold-glow overflow-hidden bg-[#120d11]">
               <SketchfabLiveViewport
                 uid={activeCharacter.uid}
-                thumbUrl={activeCharacter.thumbUrl}
                 name={activeCharacter.name}
-                priority="high"
                 interactive
-                showMoveButton
                 className="w-32 h-32 sm:w-36 sm:h-36 rounded-[20px]"
               />
             </div>
@@ -282,10 +279,14 @@ export function ProfileView() {
             <p className="font-display font-bold text-lg text-white tabular-nums">{friends.length}</p>
             <p className="text-[11px] text-white/65">Amis</p>
           </div>
-          <div className="glass-clear rounded-2xl px-3.5 py-2.5 text-center min-w-[68px]">
+          <button
+            type="button"
+            onClick={() => setActiveTab('library')}
+            className="glass-clear rounded-2xl px-3.5 py-2.5 text-center min-w-[68px] hover:bg-white/20 transition-colors cursor-pointer"
+          >
             <p className="font-display font-bold text-lg text-white tabular-nums">{watchlistIds.length}</p>
             <p className="text-[11px] text-white/65">{t.feed.myList}</p>
-          </div>
+          </button>
           <div className="glass-clear rounded-2xl px-3.5 py-2.5 text-center min-w-[68px]">
             <p className="font-display font-bold text-lg text-white tabular-nums">{mediaFiles.length}</p>
             <p className="text-[11px] text-white/65">{t.profile.statsFiles}</p>

@@ -14,7 +14,6 @@ export interface CharacterPreset {
   animationCount: number;
   thumbUrl: string;
   avatarUrl: string;
-  embedUrl: string;
 }
 
 export const CHARACTER_CATEGORIES: ('Tout' | CharacterCategory)[] = [
@@ -34,28 +33,6 @@ interface RawSketchfabItem {
   category: CharacterCategory;
   animationCount: number;
   thumbUrl: string;
-}
-
-export function buildSketchfabEmbedUrl(uid: string): string {
-  const params = new URLSearchParams({
-    autostart: '1',
-    autospin: '0.2',
-    transparent: '1',
-    ui_controls: '0',
-    ui_infos: '0',
-    ui_stop: '0',
-    ui_inspector: '0',
-    ui_watermark: '0',
-    ui_watermark_link: '0',
-    ui_hint: '0',
-    ui_help: '0',
-    ui_settings: '0',
-    ui_vr: '0',
-    ui_fullscreen: '0',
-    ui_annotations: '0',
-    dnt: '1',
-  });
-  return `https://sketchfab.com/models/${uid}/embed?${params.toString()}`;
 }
 
 const RAW_SKETCHFAB_CHARACTERS: RawSketchfabItem[] = [
@@ -758,7 +735,6 @@ const RAW_SKETCHFAB_CHARACTERS: RawSketchfabItem[] = [
 export const CHARACTER_PRESETS: CharacterPreset[] = RAW_SKETCHFAB_CHARACTERS.map((item) => ({
   ...item,
   avatarUrl: item.thumbUrl,
-  embedUrl: buildSketchfabEmbedUrl(item.uid),
 }));
 
 const LEGACY_CHAR_ID_TO_UID: Record<string, string> = {
@@ -805,7 +781,6 @@ export function resolveCharacterByAvatarUrl(avatarUrl: string | null | undefined
       animationCount: 1,
       thumbUrl: trimmed,
       avatarUrl: trimmed,
-      embedUrl: buildSketchfabEmbedUrl(uid),
     };
   }
   return undefined;
@@ -857,7 +832,6 @@ export async function searchFreeSketchfabCharacters(
         animationCount: m.animationCount || 1,
         thumbUrl: thumb,
         avatarUrl: thumb,
-        embedUrl: buildSketchfabEmbedUrl(m.uid),
       });
     }
     return out;

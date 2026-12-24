@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  CalendarClock,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -11,14 +12,19 @@ import {
   Globe,
   Headphones,
   Heart,
+  HelpCircle,
   Layers,
+  Link2,
   Mic,
   Moon,
   Play,
   Plus,
+  Server,
   Sparkles,
   Sun,
+  ThumbsUp,
   Tv,
+  Upload,
   Users,
   Vote,
 } from 'lucide-react';
@@ -349,8 +355,10 @@ export function LandingSections({
   // Interactive section states
   const [deckActiveIdx, setDeckActiveIdx] = useState(0);
   const [spotlightIdx, setSpotlightIdx] = useState(0);
-  const [visionTab, setVisionTab] = useState<'private' | 'public'>('public');
+  const [visionTab, setVisionTab] = useState<'sources' | 'interactive' | 'rooms'>('sources');
   const [activeFeatureIdx, setActiveFeatureIdx] = useState(0);
+  const [demoVotes, setDemoVotes] = useState<number[]>([7, 4, 2]);
+  const [demoVoted, setDemoVoted] = useState<number[]>([0]);
   const [likedSpotlight, setLikedSpotlight] = useState(false);
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
   const [isDesktop, setIsDesktop] = useState(() =>
@@ -509,70 +517,77 @@ export function LandingSections({
   const visionFeatures = useMemo(
     () => [
       {
-        label: isEn ? 'Smart Sync' : 'Synchro directe',
+        label: isEn ? 'Upload video files' : 'Import de fichiers',
         desc: isEn
-          ? 'Play, pause, and seek together with instant WebSocket alignment across every screen.'
-          : 'Lecture, pause et avance alignées en temps réel sur tous les écrans de la salle.',
-        icon: Film,
+          ? 'Upload your own MP4, WebM, or MOV videos directly from your phone or computer and watch them live with temporary room storage.'
+          : 'Importez vos propres vidéos MP4, WebM ou MOV depuis votre téléphone ou ordinateur et diffusez-les en synchro avec stockage temporaire.',
+        icon: Upload,
+        tab: 'sources' as const,
       },
       {
-        label: isEn ? 'Voice Rooms' : 'Audio de salle',
+        label: isEn ? 'Direct URL & Embed' : 'Lien direct & Embed',
         desc: isEn
-          ? 'Open mic or listen-only mode with clear volume controls right below the screen.'
-          : 'Micro ouvert ou écoute seule avec réglages de volume discrets sous l’écran.',
-        icon: Mic,
+          ? 'Paste a direct video URL, YouTube link, or compatible embed player to open a synchronized watch room in seconds.'
+          : 'Collez un lien vidéo direct, YouTube ou un lecteur intégré pour lancer votre séance synchronisée en quelques secondes.',
+        icon: Link2,
+        tab: 'sources' as const,
       },
       {
-        label: isEn ? '3D Characters' : 'Personnages 3D',
+        label: isEn ? 'Multi-server player' : 'Multi-serveurs VF/VO',
         desc: isEn
-          ? 'Preview every animated 3D model freely; equip your favorite in Loge, VVIP, or with the 3D pack.'
-          : 'Visualisez tous les modèles 3D gratuitement ; équipez votre favori en Loge, VVIP ou avec le pack 3D.',
-        icon: Users,
+          ? 'Pick from 10+ sources including PopcornPlay MP4, Anime, Frembed, CineFlix (25 servers), VidLink, and VidSrc with fast fallback.'
+          : 'Choisissez parmi plus de 10 sources : PopcornPlay MP4, Anime, Frembed, CineFlix (25 serveurs), VidLink ou VidSrc.',
+        icon: Server,
+        tab: 'rooms' as const,
       },
       {
-        label: isEn ? 'VF & VOSTFR' : 'VF & VOSTFR',
+        label: isEn ? 'Queue & Live Vote' : 'File & Vote collaboratif',
         desc: isEn
-          ? 'Switch anime audio language directly from the player without leaving your seat.'
-          : 'Changez la langue de vos animés directement depuis le lecteur sans quitter votre fauteuil.',
-        icon: Tv,
-      },
-      {
-        label: isEn ? 'Vote & Quiz' : 'Vote & Quiz',
-        desc: isEn
-          ? 'Let your guests vote on the next film and play quick cinema quizzes between episodes.'
-          : 'Laissez vos invités voter pour le prochain titre et lancez des quiz entre deux épisodes.',
+          ? 'Guests suggest the next movie or series right inside the room and upvote their favorite so everyone agrees effortlessly.'
+          : 'Vos invités ajoutent leurs envies directement dans la salle et votent pour décider du prochain film ou épisode.',
         icon: Vote,
+        tab: 'interactive' as const,
       },
       {
-        label: isEn ? 'Live Worlds' : 'Décors Live',
+        label: isEn ? 'Cinema Quiz & Bursts' : 'Quiz & Réactions 3D',
         desc: isEn
-          ? 'Test animated video rooms for 30 seconds for free, or unlock permanent looping backdrops.'
-          : 'Testez les fonds vidéo Live pendant 30 s gratuitement ou débloquez-les en illimité.',
-        icon: Layers,
+          ? 'Play built-in cinema & anime trivia between episodes and launch animated 3D reactions across the shared screen.'
+          : 'Lancez des quiz cinéma & animé pendant les pauses et envoyez des salves de réactions animées sur l’écran.',
+        icon: HelpCircle,
+        tab: 'interactive' as const,
+      },
+      {
+        label: isEn ? 'Premieres & Resume' : 'Avant-premières & Reprise',
+        desc: isEn
+          ? 'Schedule upcoming screenings with reminders and jump straight back into your movies with smart Continue Watching.'
+          : 'Programmez vos séances à l’avance avec rappel et reprenez vos titres exactement là où vous vous êtes arrêté.',
+        icon: CalendarClock,
+        tab: 'rooms' as const,
       },
     ],
     [isEn]
   );
 
-  const previewRooms = useMemo(() => {
-    const privateSet = [
+  const demoQueueItems = useMemo(
+    () => [
+      { title: 'Dune : Part II', by: 'Aïcha', img: REAL_POSTERS.dune2, tag: 'Film · 2h46' },
+      { title: 'Demon Slayer S4', by: 'Kevin', img: REAL_POSTERS.demonSlayer, tag: 'VOSTFR · Ép. 1' },
+      { title: 'Parasite', by: 'Nadia', img: REAL_POSTERS.parasite, tag: 'Film · 2h12' },
+    ],
+    []
+  );
+
+  const previewRooms = useMemo(
+    () => [
       { title: 'Dune : Part II', seats: '6 / 12', img: REAL_POSTERS.dune2 },
-      { title: 'Demon Slayer VF', seats: '4 / 8', img: REAL_POSTERS.demonSlayer },
-      { title: 'Stranger Things', seats: '9 / 12', img: REAL_POSTERS.strangerThings },
-      { title: 'Past & Parasite', seats: '3 / 6', img: REAL_POSTERS.parasite },
-      { title: 'Marathon Nolan', seats: '14 / 20', img: REAL_POSTERS.inception },
-      { title: 'The Last of Us', seats: '11 / 12', img: REAL_POSTERS.tlou },
-    ];
-    const publicSet = [
+      { title: 'Demon Slayer VF', seats: '19 / 30', img: REAL_POSTERS.demonSlayer },
       { title: 'Interstellar 4K', seats: '28 / 50', img: REAL_POSTERS.interstellar },
-      { title: 'Jujutsu Kaisen VF', seats: '19 / 30', img: REAL_POSTERS.jujutsu },
-      { title: 'The Dark Knight', seats: '15 / 25', img: REAL_POSTERS.darkKnight },
-      { title: 'Spider-Verse', seats: '8 / 15', img: REAL_POSTERS.spiderverse },
-      { title: 'Oppenheimer', seats: '12 / 20', img: REAL_POSTERS.oppenheimer },
       { title: 'Arcane Saison 2', seats: '22 / 30', img: REAL_POSTERS.arcane },
-    ];
-    return visionTab === 'private' ? privateSet : publicSet;
-  }, [visionTab]);
+      { title: 'Stranger Things', seats: '9 / 12', img: REAL_POSTERS.strangerThings },
+      { title: 'The Dark Knight', seats: '15 / 25', img: REAL_POSTERS.darkKnight },
+    ],
+    []
+  );
 
   const myListFolderMovies = useMemo(
     () => [
@@ -1139,8 +1154,9 @@ export function LandingSections({
         </div>
       </section>
 
-      {/* SECTION 6: Split Vision + Circular Orbital Icons + 3D App Frame (video 00:17–00:19) */}
+      {/* SECTION 6: Split Vision + Circular Orbital Icons + Interactive Real App Frame */}
       <section
+        id="features"
         ref={visionRef}
         className="w-full max-w-[1320px] mx-auto px-5 sm:px-8 lg:px-12 py-16 sm:py-24"
       >
@@ -1196,7 +1212,10 @@ export function LandingSections({
                   <button
                     key={feat.label}
                     type="button"
-                    onClick={() => setActiveFeatureIdx(idx)}
+                    onClick={() => {
+                      setActiveFeatureIdx(idx);
+                      setVisionTab(feat.tab);
+                    }}
                     title={feat.label}
                     aria-label={feat.label}
                     style={{
@@ -1225,7 +1244,10 @@ export function LandingSections({
                   <button
                     key={feat.label}
                     type="button"
-                    onClick={() => setActiveFeatureIdx(idx)}
+                    onClick={() => {
+                      setActiveFeatureIdx(idx);
+                      setVisionTab(feat.tab);
+                    }}
                     className={`min-h-[44px] px-3.5 py-2 rounded-full border text-xs font-semibold inline-flex items-center gap-2 transition-all duration-200 cursor-pointer ${
                       active
                         ? 'bg-[#111114] text-white border-[#111114] dark:bg-white dark:text-[#111114] dark:border-white shadow-md scale-[1.02]'
@@ -1246,13 +1268,13 @@ export function LandingSections({
               <div className="min-w-0">
                 <p className="text-xs font-bold">{activeFeature.label}</p>
                 <p className="text-[11px] text-[#5B5C66] dark:text-white/60 truncate">
-                  {isEn ? 'Included directly in every PopcornPlay room' : 'Intégré directement dans chaque salle PopcornPlay'}
+                  {isEn ? 'Available directly from room creation & live controls' : 'Accessible dès la création de salle et en direct'}
                 </p>
               </div>
             </div>
           </div>
 
-          {/* Right: 3D Perspective Tilting App Preview Frame */}
+          {/* Right: 3D Perspective Tilting Interactive Preview (Sources / Queue & Quiz / Rooms) */}
           <div className="lg:col-span-7">
             <div
               className="will-change-transform"
@@ -1265,31 +1287,27 @@ export function LandingSections({
               }}
             >
               <div className="rounded-[28px] bg-[#14151B] text-white border border-black/15 dark:border-white/12 shadow-[0_30px_70px_-24px_rgba(0,0,0,0.4)] overflow-hidden">
-                {/* Window Header */}
-                <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-white/10">
-                  <div className="inline-flex items-center gap-1 p-1 rounded-full bg-white/10">
-                    <button
-                      type="button"
-                      onClick={() => setVisionTab('public')}
-                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                        visionTab === 'public'
-                          ? 'bg-white text-[#111114] shadow-sm'
-                          : 'text-white/75 hover:text-white'
-                      }`}
-                    >
-                      {isEn ? 'Public' : 'Publiques'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setVisionTab('private')}
-                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                        visionTab === 'private'
-                          ? 'bg-white text-[#111114] shadow-sm'
-                          : 'text-white/75 hover:text-white'
-                      }`}
-                    >
-                      {isEn ? 'Private' : 'Privées'}
-                    </button>
+                {/* Window Header Tabs */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-6 py-4 border-b border-white/10">
+                  <div className="inline-flex items-center gap-1 p-1 rounded-full bg-white/10 overflow-x-auto no-scrollbar">
+                    {[
+                      { id: 'sources' as const, label: isEn ? 'Sources & Upload' : 'Vos sources' },
+                      { id: 'interactive' as const, label: isEn ? 'Queue & Quiz' : 'File & Quiz' },
+                      { id: 'rooms' as const, label: isEn ? 'Live rooms' : 'Salles' },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setVisionTab(tab.id)}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                          visionTab === tab.id
+                            ? 'bg-white text-[#111114] shadow-sm'
+                            : 'text-white/75 hover:text-white'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
                   </div>
 
                   <button
@@ -1302,48 +1320,214 @@ export function LandingSections({
                   </button>
                 </div>
 
-                {/* Inner 2x3 Rooms Preview Grid with Diagonal Ripple */}
-                <div className="p-4 sm:p-6 bg-[#FFFFFF] dark:bg-[#1B1D24] text-[#111114] dark:text-white">
-                  <p className="font-display font-bold text-lg mb-4">
-                    {visionTab === 'public'
-                      ? isEn
-                        ? 'Open rooms right now'
-                        : 'Salles publiques'
-                      : isEn
-                        ? 'Private circles'
-                        : 'Salons privés'}
-                  </p>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                    {previewRooms.map((room, idx) => {
-                      const diagDelay = (Math.floor(idx / 3) + (idx % 3)) * 75 + 180;
-                      return (
+                {/* Inner Dynamic Panel */}
+                <div className="p-4 sm:p-6 bg-[#FFFFFF] dark:bg-[#1B1D24] text-[#111114] dark:text-white min-h-[365px]">
+                  {visionTab === 'sources' && (
+                    <div className="space-y-4">
+                      <div>
+                        <p className="font-display font-bold text-lg">
+                          {isEn ? '4 ways to launch a screening' : '4 façons de lancer votre séance'}
+                        </p>
+                        <p className="text-xs text-[#5B5C66] dark:text-white/60 mt-0.5">
+                          {isEn
+                            ? 'Import a personal file, paste any URL, embed YouTube, or pick a multi-server title.'
+                            : 'Importez un fichier personnel, collez un lien direct, intégrez YouTube ou choisissez un serveur.'}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <button
-                          key={room.title}
                           type="button"
                           onClick={() => onOpenAuth('signup')}
-                          style={{
-                            opacity: visionInView ? 1 : 0,
-                            transform: visionInView
-                              ? 'translate3d(0,0,0) scale(1)'
-                              : 'translate3d(0,22px,0) scale(0.92)',
-                            transition: `opacity 520ms ease ${diagDelay}ms, transform 640ms cubic-bezier(0.34,1.3,0.64,1) ${diagDelay}ms`,
-                          }}
-                          className="group relative aspect-[4/5] rounded-2xl overflow-hidden text-left border border-black/8 dark:border-white/10 cursor-pointer will-change-transform"
+                          className="p-4 rounded-2xl border-2 border-dashed border-[#6C151E]/40 dark:border-[#F5DABF]/35 bg-[#6C151E]/[0.04] dark:bg-[#6C151E]/20 text-left hover:border-[#6C151E] dark:hover:border-[#F5DABF] transition-colors cursor-pointer"
                         >
-                          <SafeImg
-                            src={room.img}
-                            alt={room.title}
-                            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                          />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent" />
-                          <div className="absolute inset-x-0 bottom-0 p-3">
-                            <p className="font-semibold text-xs text-white truncate">{room.title}</p>
-                            <p className="text-[10px] text-white/75 tabular-nums">{room.seats}</p>
+                          <div className="w-9 h-9 rounded-xl bg-[#6C151E] text-white flex items-center justify-center mb-3">
+                            <Upload className="w-4 h-4" />
                           </div>
+                          <p className="font-display font-bold text-sm">
+                            {isEn ? 'Import a video file' : 'Importer un fichier'}
+                          </p>
+                          <p className="text-[11px] text-[#5B5C66] dark:text-white/65 mt-1 leading-snug">
+                            {isEn
+                              ? 'MP4, WebM, MOV from your device with session quota tracking.'
+                              : 'MP4, WebM, MOV depuis votre appareil avec suivi de stockage temporaire.'}
+                          </p>
                         </button>
-                      );
-                    })}
-                  </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onOpenAuth('signup')}
+                          className="p-4 rounded-2xl border border-black/10 dark:border-white/10 bg-[#F5F5F7] dark:bg-white/[0.04] text-left hover:border-[#6C151E]/50 dark:hover:border-[#F5DABF]/50 transition-colors cursor-pointer"
+                        >
+                          <div className="w-9 h-9 rounded-xl bg-[#1D4ED8] text-white flex items-center justify-center mb-3">
+                            <Link2 className="w-4 h-4" />
+                          </div>
+                          <p className="font-display font-bold text-sm">
+                            {isEn ? 'Direct stream URL' : 'Lien vidéo direct'}
+                          </p>
+                          <p className="text-[11px] text-[#5B5C66] dark:text-white/65 mt-1 leading-snug">
+                            {isEn
+                              ? 'Paste an MP4 / stream URL for frame-accurate group playback.'
+                              : 'Collez une URL MP4 ou flux direct pour une lecture synchronisée à tous.'}
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onOpenAuth('signup')}
+                          className="p-4 rounded-2xl border border-black/10 dark:border-white/10 bg-[#F5F5F7] dark:bg-white/[0.04] text-left hover:border-[#6C151E]/50 dark:hover:border-[#F5DABF]/50 transition-colors cursor-pointer"
+                        >
+                          <div className="w-9 h-9 rounded-xl bg-[#DC2626] text-white flex items-center justify-center mb-3">
+                            <Play className="w-4 h-4 fill-current" />
+                          </div>
+                          <p className="font-display font-bold text-sm">
+                            {isEn ? 'YouTube & Embed' : 'YouTube & Intégration'}
+                          </p>
+                          <p className="text-[11px] text-[#5B5C66] dark:text-white/65 mt-1 leading-snug">
+                            {isEn
+                              ? 'Auto-converted YouTube links and compatible iframe players.'
+                              : 'Liens YouTube convertis automatiquement et lecteurs embarqués.'}
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onOpenAuth('signup')}
+                          className="p-4 rounded-2xl border border-black/10 dark:border-white/10 bg-[#F5F5F7] dark:bg-white/[0.04] text-left hover:border-[#6C151E]/50 dark:hover:border-[#F5DABF]/50 transition-colors cursor-pointer"
+                        >
+                          <div className="w-9 h-9 rounded-xl bg-[#0F766E] text-white flex items-center justify-center mb-3">
+                            <Server className="w-4 h-4" />
+                          </div>
+                          <p className="font-display font-bold text-sm">
+                            {isEn ? '10+ catalog servers' : '10+ serveurs intégrés'}
+                          </p>
+                          <p className="text-[11px] text-[#5B5C66] dark:text-white/65 mt-1 leading-snug">
+                            {isEn
+                              ? 'MP4, Anime, Frembed, CineFlix (25 servers), VidLink, VidSrc & more.'
+                              : 'MP4, Anime, Frembed, CineFlix (25 serveurs), VidLink, VidSrc…'}
+                          </p>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/8 dark:border-white/10 text-xs text-[#5B5C66] dark:text-white/60">
+                        <Link2 className="w-3.5 h-3.5 shrink-0 text-[#6C151E] dark:text-[#F5DABF]" />
+                        <span className="truncate font-mono text-[11px]">
+                          https://youtube.com/watch?v=... · mon-film.mp4
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenAuth('signup')}
+                          className="ml-auto px-3 py-1 rounded-full bg-[#111114] text-white dark:bg-white dark:text-[#111114] text-[10px] font-bold shrink-0 cursor-pointer"
+                        >
+                          {isEn ? 'Try' : 'Lancer'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {visionTab === 'interactive' && (
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-display font-bold text-lg">
+                          {isEn ? 'Collaborative queue & vote' : 'File d’attente & vote en direct'}
+                        </p>
+                        <span className="text-[11px] font-semibold text-[#6C151E] dark:text-[#F5DABF]">
+                          {isEn ? 'Tap to vote' : 'Cliquez pour voter'}
+                        </span>
+                      </div>
+                      <div className="space-y-2.5">
+                        {demoQueueItems.map((item, idx) => {
+                          const voted = demoVoted.includes(idx);
+                          return (
+                            <div
+                              key={item.title}
+                              className="flex items-center gap-3 p-2.5 rounded-2xl bg-[#F5F5F7] dark:bg-white/[0.05] border border-black/6 dark:border-white/10"
+                            >
+                              <SafeImg
+                                src={item.img}
+                                alt={item.title}
+                                className="w-11 h-14 rounded-xl object-cover shrink-0"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="font-semibold text-sm truncate">{item.title}</p>
+                                <p className="text-[11px] text-[#5B5C66] dark:text-white/60 truncate">
+                                  {item.tag} · {isEn ? 'Added by' : 'Ajouté par'} {item.by}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDemoVoted((prev) =>
+                                    prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx]
+                                  );
+                                  setDemoVotes((prev) =>
+                                    prev.map((v, i) => (i === idx ? v + (voted ? -1 : 1) : v))
+                                  );
+                                }}
+                                className={`min-h-[36px] px-3 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums ${
+                                  voted
+                                    ? 'bg-[#6C151E] text-white'
+                                    : 'bg-black/8 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/15'
+                                }`}
+                              >
+                                <ThumbsUp className="w-3.5 h-3.5" />
+                                <span>{demoVotes[idx]}</span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="p-3.5 rounded-2xl bg-[#6C151E]/[0.07] dark:bg-[#6C151E]/25 border border-[#6C151E]/20 dark:border-[#F5DABF]/20 flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-[#6C151E] text-white flex items-center justify-center shrink-0">
+                          <HelpCircle className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold">
+                            {isEn ? 'Intermission quiz ready' : 'Quiz cinéma intégré'}
+                          </p>
+                          <p className="text-[11px] text-[#5B5C66] dark:text-white/70 truncate">
+                            {isEn
+                              ? 'Challenge your room on films, series & anime between episodes.'
+                              : 'Défiez la salle sur le cinéma, les séries et les animés entre deux épisodes.'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {visionTab === 'rooms' && (
+                    <div>
+                      <p className="font-display font-bold text-lg mb-4">
+                        {isEn ? 'Open rooms & premieres' : 'Salles en direct & programmées'}
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                        {previewRooms.map((room, idx) => {
+                          const diagDelay = (Math.floor(idx / 3) + (idx % 3)) * 55;
+                          return (
+                            <button
+                              key={room.title}
+                              type="button"
+                              onClick={() => onOpenAuth('signup')}
+                              style={{ transitionDelay: `${diagDelay}ms` }}
+                              className="group relative aspect-[4/5] rounded-2xl overflow-hidden text-left border border-black/8 dark:border-white/10 cursor-pointer"
+                            >
+                              <SafeImg
+                                src={room.img}
+                                alt={room.title}
+                                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                              />
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent" />
+                              <div className="absolute inset-x-0 bottom-0 p-3">
+                                <p className="font-semibold text-xs text-white truncate">{room.title}</p>
+                                <p className="text-[10px] text-white/75 tabular-nums">{room.seats}</p>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

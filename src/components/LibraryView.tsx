@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { Bell, Calendar, Cloud, Eraser, Film, FolderOpen, Play, Plus, Power, Trash2, Users } from 'lucide-react';
+import { Bell, Bookmark, Calendar, Check, Cloud, Eraser, Film, FolderOpen, Play, Plus, Power, Share2, Trash2, Users } from 'lucide-react';
 import { planStorageQuotaBytes } from '../i18n';
 import { usePopcorn } from '../store/usePopcornStore';
+import type { CatalogItem } from '../types';
 import { formatTime } from './Brand';
+import { shareWatchlistLink } from './SharedWatchlistModal';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} Ko`;
@@ -10,7 +12,11 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} Go`;
 }
 
-export function LibraryView() {
+export function LibraryView({
+  onSelectCatalogForRoom,
+}: {
+  onSelectCatalogForRoom?: (item: CatalogItem) => void;
+}) {
   const {
     t,
     profile,
@@ -18,6 +24,7 @@ export function LibraryView() {
     isAdmin,
     rooms,
     mediaFiles,
+    myListItems,
     continueWatching,
     setActiveTab,
     openRoom,
@@ -29,8 +36,11 @@ export function LibraryView() {
     deleteMediaFile,
     schedulePremiere,
     startScheduledRoom,
+    toggleWatchlist,
+    buildShareListUrl,
   } = usePopcorn();
   const [filter, setFilter] = useState<'all' | 'live' | 'ended'>('all');
+  const [copiedList, setCopiedList] = useState(false);
   const [premOpen, setPremOpen] = useState(false);
   const [premTitle, setPremTitle] = useState('');
   const [premCategory, setPremCategory] = useState('Animés All-Time');
@@ -218,6 +228,90 @@ export function LibraryView() {
           </div>
         </section>
       )}
+
+      {/* Ma liste (Saved Movies & Series + Share with Friends) */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-white/75 flex items-center gap-1.5">
+            <Bookmark className="w-4 h-4 text-[#F5DABF]" />
+            <span>{t.feed.myList} ({myListItems.length})</span>
+          </h2>
+          {myListItems.length > 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                const url = buildShareListUrl();
+                await shareWatchlistLink(url, profile?.display_name);
+                setCopiedList(true);
+                window.setTimeout(() => setCopiedList(false), 2200);
+              }}
+              className="px-3.5 py-1.5 rounded-full bg-[#6C151E] hover:bg-[#8A1A26] text-[#F5DABF] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedList ? <Check className="w-3.5 h-3.5 text-[#5BC98A]" /> : <Share2 className="w-3.5 h-3.5" />}
+              <span>{copiedList ? 'Lien copié !' : 'Partager ma liste'}</span>
+            </button>
+          )}
+        </div>
+
+        {myListItems.length === 0 ? (
+          <div className="liquid-glass-card rounded-[20px] p-6 text-center space-y-2">
+            <p className="text-sm text-white/75">
+              Aucun film ou série dans votre liste pour le moment.
+            </p>
+            <button
+              type="button"
+              onClick={() => setActiveTab('explore')}
+              className="px-4 py-2 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-xs font-bold cursor-pointer"
+            >
+              Rechercher un titre
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+            {myListItems.map((item) => (
+              <div
+                key={item.id}
+                className="group relative rounded-[16px] overflow-hidden liquid-glass-card flex flex-col"
+              >
+                <div className="relative aspect-[2/3] w-full overflow-hidden bg-black/40">
+                  <img
+                    src={item.posterUrl}
+                    alt={item.title}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent flex flex-col justify-end p-2 gap-1.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                    {onSelectCatalogForRoom && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectCatalogForRoom(item)}
+                        className="w-full py-1.5 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>Regarder</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void toggleWatchlist(item)}
+                      className="w-full py-1.5 rounded-full bg-black/65 hover:bg-red-600/80 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Retirer</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="p-2.5">
+                  <p className="text-xs font-bold text-white truncate">{item.title}</p>
+                  <p className="text-[10px] text-white/60 tabular-nums truncate">
+                    {item.contentType === 'tv' ? 'Série' : 'Film'} · {item.releaseYear}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Upcoming Scheduled Public Premieres */}
       <section className="space-y-3">

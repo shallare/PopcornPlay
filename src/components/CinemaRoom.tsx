@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Hls from 'hls.js';
 import {
   Check,
   ChevronLeft,
@@ -54,6 +53,7 @@ import { CharacterAvatar } from './CharacterAvatar';
 import { CinemaSeats3D } from './CinemaSeats3D';
 import { RoomQueueAndQuizModal } from './RoomQueueAndQuiz';
 import { SketchfabLiveViewport } from './SketchfabViewport';
+import { VideoJsPlayer } from './VideoJsPlayer';
 
 const REACTIONS: { type: ReactionType; minPlan?: 'loge' }[] = [
   { type: 'popcorn' },
@@ -127,8 +127,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const [sequelScheduled, setSequelScheduled] = useState(false);
 
   // Video & source switching state
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const hlsRef = useRef<Hls | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const screenBoxRef = useRef<HTMLDivElement>(null);
   const [isPlaying, setIsPlaying] = useState(room?.playback_state.status === 'playing');
@@ -153,6 +152,10 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     preferredAudioLang === 'fr' ? 'vf' : 'vostfr'
   );
   const [resolvingAnime, setResolvingAnime] = useState(false);
+  const [resolvingPopcornMp4, setResolvingPopcornMp4] = useState(false);
+  const [popcornMp4Error, setPopcornMp4Error] = useState<string | null>(null);
+  const autoResolveAttemptedRef = useRef<string | null>(null);
+  const failedStreamUrlsRef = useRef<Set<string>>(new Set());
   const seasonsCacheRef = useRef<Record<string, { seasonNumber: number; name: string; episodeCount: number }[]>>({});
   const episodesCacheRef = useRef<
     Record<string, { episodeNumber: number; name: string; overview: string; runtime: number | null; stillUrl: string | null }[]>
@@ -989,108 +992,10 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     currentSourceObj?.qualities?.find((q) => q.label.toLowerCase().startsWith(selectedQuality.toLowerCase()))?.url;
   const effectiveVideoUrl = activeQualityUrl || room?.source_url || '';
 
-  // Attach hls.js or native HTML5 source ONLY when the actual video URL/room/sourceType changes
+  // Video.js handles both MP4/WebM and HLS (.m3u8 via built-in VHS) inside <VideoJsPlayer />.
+  // Reset initialization guard whenever the effective stream URL changes.
   useEffect(() => {
-    const vid = videoRef.current;
-    const activeRoom = roomRef.current;
-    if (!vid || !activeRoom || room?.source_type === 'embed_url' || !effectiveVideoUrl) return;
-
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
     initializedVideoUrlRef.current = null;
-
-    const isHls = /\.m3u8(\?|$)/i.test(effectiveVideoUrl);
-    if (isHls && Hls.isSupported()) {
-      let mediaRecoveryCount = 0;
-      let networkRecoveryCount = 0;
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        maxBufferLength: 45,
-        maxMaxBufferLength: 120,
-        maxBufferSize: 90 * 1000 * 1000,
-        backBufferLength: 30,
-        capLevelToPlayerSize: false,
-        fragLoadingMaxRetry: 4,
-        manifestLoadingMaxRetry: 3,
-        levelLoadingMaxRetry: 3,
-      });
-      hlsRef.current = hls;
-      hls.loadSource(effectiveVideoUrl);
-      hls.attachMedia(vid);
-
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (initializedVideoUrlRef.current === effectiveVideoUrl) return;
-        initializedVideoUrlRef.current = effectiveVideoUrl;
-        const pending = pendingQualitySeekRef.current;
-        const latestRoom = roomRef.current;
-        if (pending) {
-          pendingQualitySeekRef.current = null;
-          if (pending.time > 0 && (!Number.isFinite(vid.duration) || pending.time < vid.duration)) {
-            vid.currentTime = pending.time;
-          }
-          if (pending.shouldPlay) void vid.play().catch(() => {});
-          else vid.pause();
-        } else {
-          const initialPos = latestRoom?.playback_state
-            ? computeCompensatedPos(latestRoom.playback_state) ?? 0
-            : 0;
-          if (initialPos > 0 && (!Number.isFinite(vid.duration) || initialPos < vid.duration)) {
-            vid.currentTime = initialPos;
-            syncTimeDom(initialPos, Number.isFinite(vid.duration) ? vid.duration : undefined);
-          }
-          if (latestRoom?.playback_state.status === 'playing') {
-            void vid.play().catch(() => {});
-          }
-        }
-      });
-
-      hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (!data.fatal) return;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoveryCount < 2) {
-          networkRecoveryCount += 1;
-          hls.startLoad();
-          return;
-        }
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryCount < 2) {
-          mediaRecoveryCount += 1;
-          hls.recoverMediaError();
-          return;
-        }
-        const latestRoom = roomRef.current;
-        const fallbackEmbed = resolvedSourcesRef.current.find(
-          (s) => s.id === 'cineflix' || s.id === 'frembed' || s.id === 'vidprime'
-        );
-        hls.destroy();
-        if (hlsRef.current === hls) hlsRef.current = null;
-        if (latestRoom && fallbackEmbed) {
-          updateRoomSourceRef.current(latestRoom.id, fallbackEmbed.sourceType, fallbackEmbed.url, fallbackEmbed.id);
-          showToastRef.current(`Passage automatique sur ${fallbackEmbed.shortLabel}`);
-        }
-      });
-
-      return () => {
-        hls.destroy();
-        if (hlsRef.current === hls) hlsRef.current = null;
-      };
-    }
-
-    vid.src = effectiveVideoUrl;
-    return () => {
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
-      try {
-        vid.pause();
-        vid.removeAttribute('src');
-        vid.load();
-      } catch {
-        // ignore media teardown error
-      }
-    };
   }, [effectiveVideoUrl, room?.id, room?.source_type]);
 
   const activeRoomId = room?.id ?? '';
@@ -1275,6 +1180,89 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
     },
     [room, isController, resolvingAnime, animeVersion, isPlaying, catalogMatch?.contentType, updateRoomSource]
   );
+
+  const handleActivateAutoFlix = useCallback(
+    async (targetLang: 'vf' | 'vostfr' | 'vo' = 'vf') => {
+      if (!room || !isController || resolvingPopcornMp4) return;
+      setResolvingPopcornMp4(true);
+      setPopcornMp4Error(null);
+      try {
+        const qs = new URLSearchParams({
+          title: room.title,
+          type: (room.content_type ?? catalogMatch?.contentType) === 'tv' ? 'tv' : 'movie',
+          season: String(Math.max(1, Math.round(room.season ?? 1))),
+          episode: String(Math.max(1, Math.round(room.episode ?? 1))),
+          lang: targetLang,
+        });
+        const resp = await fetch(`/api/autoflix/resolve?${qs.toString()}`);
+        const data = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          provider?: string;
+          stream?: { proxiedUrl: string; playerName: string; lang: string; quality: string } | null;
+          error?: string;
+        } | null;
+        if (!resp.ok || !data?.ok || !data.stream?.proxiedUrl) {
+          const errMsg = data?.error || 'Flux PopcornPlay MP4 temporairement indisponible.';
+          setPopcornMp4Error(errMsg);
+          showToast(errMsg);
+          return;
+        }
+        failedStreamUrlsRef.current.delete(data.stream.proxiedUrl);
+        const curTime = videoRef.current?.currentTime || playbackPosRef.current || 0;
+        if (curTime > 1) {
+          pendingQualitySeekRef.current = { time: curTime, shouldPlay: isPlaying };
+        }
+        initializedVideoUrlRef.current = null;
+        await updateRoomSource(room.id, 'stream_url', data.stream.proxiedUrl, 'direct');
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'source:change',
+              roomCode: room.code,
+              source: {
+                sourceType: 'stream_url',
+                sourceProvider: 'direct',
+                sourceUrl: data.stream.proxiedUrl,
+              },
+            })
+          );
+        }
+        showToast(`PopcornPlay MP4 (${data.stream.lang} · ${data.stream.quality})`);
+      } catch {
+        const errMsg = 'PopcornPlay MP4 temporairement indisponible.';
+        setPopcornMp4Error(errMsg);
+        showToast(errMsg);
+      } finally {
+        setResolvingPopcornMp4(false);
+      }
+    },
+    [room, isController, resolvingPopcornMp4, catalogMatch?.contentType, isPlaying, updateRoomSource]
+  );
+
+  // Automatically resolve legacy CineFlix, sample trailer, or empty PopcornPlay MP4 rooms into real Video.js + AutoFlix
+  const isTmdbRoom = Boolean(room?.tmdb_numeric_id ?? catalogMatch?.tmdbNumericId);
+  const isLegacySampleUrl = Boolean(
+    isTmdbRoom &&
+      room?.source_url &&
+      /sintel_trailer|BigBuckBunny|big_buck_bunny|ElephantsDream/i.test(room.source_url)
+  );
+  const needsAutoFlixResolve = Boolean(
+    room &&
+      (normalizedRoomProvider === 'direct' || !normalizedRoomProvider) &&
+      ((room.source_type === 'embed_url' && room.source_url.includes('cineflix.click')) ||
+        (room.source_type === 'stream_url' &&
+          (!room.source_url.trim() ||
+            room.source_url === 'autoflix://pending' ||
+            isLegacySampleUrl)))
+  );
+
+  useEffect(() => {
+    if (!room || !needsAutoFlixResolve || !isController || resolvingPopcornMp4) return;
+    const key = `${room.id}:${room.season ?? 1}:${room.episode ?? 1}:${room.title}`;
+    if (autoResolveAttemptedRef.current === key) return;
+    autoResolveAttemptedRef.current = key;
+    void handleActivateAutoFlix(selectedAudioLang === 'fr' ? 'vf' : 'vo');
+  }, [room, needsAutoFlixResolve, isController, resolvingPopcornMp4, selectedAudioLang, handleActivateAutoFlix]);
 
   const handleSwitchEpisode = useCallback(
     async (targetSeason: number, targetEpisode: number) => {
@@ -1987,7 +1975,45 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                         : 'aspect-video md:aspect-[16/8.2] max-h-[42vh] md:max-h-[40vh] lg:max-h-[44vh] bg-black'
                     }`}
                   >
-                    {room.source_type === 'embed_url' ? (
+                    {needsAutoFlixResolve ? (
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-[#090507] px-4 text-center">
+                        {popcornMp4Error && !resolvingPopcornMp4 ? (
+                          <>
+                            <p className="text-xs sm:text-sm font-medium text-white/80 max-w-sm">
+                              {popcornMp4Error}
+                            </p>
+                            {isController && (
+                              <div className="flex flex-wrap items-center justify-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    autoResolveAttemptedRef.current = null;
+                                    void handleActivateAutoFlix(selectedAudioLang === 'fr' ? 'vf' : 'vo');
+                                  }}
+                                  className="px-4 py-2 rounded-full bg-[#6C151E] hover:brightness-110 border border-[#F5DABF]/45 text-[#F5DABF] text-xs font-bold cursor-pointer"
+                                >
+                                  Réessayer PopcornPlay MP4
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSourcePanelOpen(true)}
+                                  className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  Choisir une autre source
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <Loader2 className="w-7 h-7 text-[#F5DABF] animate-spin" />
+                            <p className="text-xs font-semibold text-[#F5DABF]">
+                              Chargement du lecteur PopcornPlay MP4…
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    ) : room.source_type === 'embed_url' ? (
                       <iframe
                         ref={iframeRef}
                         key={room.source_url}
@@ -2010,21 +2036,24 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                         allowFullScreen
                       />
                     ) : (
-                      <video
-                        ref={videoRef}
-                        key={effectiveVideoUrl}
+                      <VideoJsPlayer
+                        src={effectiveVideoUrl}
                         muted={videoMuted}
-                        playsInline
-                        preload="auto"
-                        onLoadedMetadata={(e) => {
-                          const vid = e.currentTarget;
+                        subtitleTracks={activeSubtitleTracks}
+                        selectedSubtitleLang={selectedSubtitleLang}
+                        isController={isController}
+                        onVideoElement={(el) => {
+                          videoRef.current = el;
+                        }}
+                        onLoadedMetadata={(vid) => {
+                          setPopcornMp4Error(null);
                           if (Number.isFinite(vid.duration) && vid.duration > 0) {
                             syncTimeDom(undefined, vid.duration);
                           }
                           const pending = pendingQualitySeekRef.current;
                           if (pending) {
                             pendingQualitySeekRef.current = null;
-                            if (pending.time > 0 && pending.time < vid.duration) {
+                            if (pending.time > 0 && (!Number.isFinite(vid.duration) || pending.time < vid.duration)) {
                               vid.currentTime = pending.time;
                             }
                             if (pending.shouldPlay) void vid.play().catch(() => {});
@@ -2032,42 +2061,42 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                           } else if (initializedVideoUrlRef.current !== effectiveVideoUrl) {
                             initializedVideoUrlRef.current = effectiveVideoUrl;
                             const startPos = computeCompensatedPos(room.playback_state) ?? 0;
-                            if (startPos > 0 && startPos < vid.duration) {
+                            if (startPos > 0 && (!Number.isFinite(vid.duration) || startPos < vid.duration)) {
                               vid.currentTime = startPos;
                               syncTimeDom(startPos);
                             }
-                            if (room.playback_state.status === 'playing' && !/\.m3u8(\?|$)/i.test(effectiveVideoUrl)) {
+                            if (room.playback_state.status === 'playing') {
                               void vid.play().catch(() => {});
                             }
-                          }
-                          for (let i = 0; i < vid.textTracks.length; i++) {
-                            const tr = vid.textTracks[i];
-                            tr.mode =
-                              selectedSubtitleLang !== 'off' && tr.language === selectedSubtitleLang
-                                ? 'showing'
-                                : 'hidden';
                           }
                         }}
                         onPlay={() => setIsPlaying(true)}
                         onPause={() => setIsPlaying(false)}
-                        onTimeUpdate={(e) => syncTimeDom(e.currentTarget.currentTime, Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : undefined)}
+                        onTimeUpdate={(ct, dur) => syncTimeDom(ct, dur)}
                         onEnded={() => {
                           setIsPlaying(false);
                           setEndingLeft(120);
                         }}
-                        onClick={handlePlayPause}
-                        className="w-full h-full object-contain cursor-pointer bg-black"
-                      >
-                        {activeSubtitleTracks.map((tr) => (
-                          <track
-                            key={tr.lang}
-                            kind="subtitles"
-                            srcLang={tr.lang}
-                            label={tr.label}
-                            src={tr.src}
-                          />
-                        ))}
-                      </video>
+                        onTogglePlay={handlePlayPause}
+                        onFatalError={() => {
+                          const latestRoom = roomRef.current;
+                          if (!latestRoom || !isControllerRef.current) return;
+                          failedStreamUrlsRef.current.add(latestRoom.source_url);
+                          const directObj = resolvedSourcesRef.current.find((s) => s.id === 'direct');
+                          const nextAlt = directObj?.qualities?.find(
+                            (q) => q.url && !failedStreamUrlsRef.current.has(q.url)
+                          );
+                          if (nextAlt) {
+                            initializedVideoUrlRef.current = null;
+                            updateRoomSourceRef.current(latestRoom.id, 'stream_url', nextAlt.url, 'direct');
+                            showToastRef.current(`Bascule sur flux PopcornPlay alternatif (${nextAlt.label})`);
+                            return;
+                          }
+                          setPopcornMp4Error(
+                            'Le flux vidéo PopcornPlay MP4 a échoué. Réessayez ou choisissez une autre source.'
+                          );
+                        }}
+                      />
                     )}
 
                     {/* Floating 3D Reactions Overlay */}
@@ -2355,6 +2384,10 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                                   setPreferredAudioLang(a.code);
                                   if (isPopcornInternal) sendPopcornCommand('setAudio', a.code);
                                   else if (isCineflix) sendCineflixCommand('setAudio', a.code);
+                                  else if (normalizedRoomProvider === 'direct' && isController) {
+                                    void handleActivateAutoFlix(a.code === 'fr' ? 'vf' : 'vo');
+                                    return;
+                                  }
                                   showToast(`Audio : ${a.label}`);
                                 }}
                                 className={`px-2.5 py-1 sm:px-2 sm:py-0.5 rounded-full font-semibold whitespace-nowrap cursor-pointer ${
@@ -2489,6 +2522,17 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                                   <button
                                     key={src.id}
                                     onClick={() => {
+                                      if (
+                                        src.id === 'direct' &&
+                                        (src.sourceType !== 'stream_url' ||
+                                          !src.url.trim() ||
+                                          src.url === 'autoflix://pending') &&
+                                        isController
+                                      ) {
+                                        autoResolveAttemptedRef.current = null;
+                                        void handleActivateAutoFlix(selectedAudioLang === 'fr' ? 'vf' : 'vo');
+                                        return;
+                                      }
                                       updateRoomSource(room.id, src.sourceType, src.url, src.id);
                                       if (wsRef.current?.readyState === WebSocket.OPEN) {
                                         wsRef.current.send(
@@ -2890,17 +2934,14 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                   <div className="glass-clear rounded-2xl p-3 flex flex-col sm:flex-row items-center gap-3">
                     <SketchfabLiveViewport
                       uid={char.uid}
-                      thumbUrl={char.thumbUrl}
                       name={char.name}
-                      priority="high"
                       interactive
-                      showMoveButton
                       className="w-full sm:w-40 h-40 rounded-xl bg-[#120d11] shrink-0"
                     />
                     <div className="min-w-0 flex-1 w-full text-center sm:text-left space-y-1">
                       <p className="text-sm font-bold text-[#F5DABF] truncate">{char.name}</p>
                       <p className="text-[11px] text-white/65 truncate">{char.category}</p>
-                      <p className="text-[10px] text-white/50">Glisser pour bouger en 3D</p>
+                      <p className="text-[10px] text-white/50">Glisser pour pivoter · Molette pour zoomer</p>
                     </div>
                   </div>
                 );
