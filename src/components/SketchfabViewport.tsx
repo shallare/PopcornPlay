@@ -13,22 +13,45 @@ export interface CachedGlbAsset {
 }
 
 const glbPromiseCache = new Map<string, Promise<CachedGlbAsset>>();
-const MAX_GLB_CACHE_ENTRIES = 16;
+const MAX_GLB_CACHE_ENTRIES = 8;
 
 export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
-  const existing = glbPromiseCache.get(uid);
-  if (existing) return existing;
+  const normalizedUid = uid.trim().toLowerCase();
+  const existing = glbPromiseCache.get(normalizedUid);
+  if (existing) {
+    // Refresh LRU position
+    glbPromiseCache.delete(normalizedUid);
+    glbPromiseCache.set(normalizedUid, existing);
+    return existing;
+  }
 
   const promise = (async (): Promise<CachedGlbAsset> => {
-    const url = `/api/sketchfab/model/${encodeURIComponent(uid)}`;
+    const url = `/api/sketchfab/model/${encodeURIComponent(normalizedUid)}`;
     let arrayBuffer: ArrayBuffer | null = null;
     let lastErr: unknown = null;
 
     for (let attempt = 0; attempt < 3; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
       try {
-        const res = await fetch(url);
+        const res = await fetch(url, {
+          credentials: 'same-origin',
+          signal: controller.signal,
+        });
         if (res.ok) {
-          arrayBuffer = await res.arrayBuffer();
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html') || ct.includes('application/json')) {
+            throw new Error(`Unexpected GLB content-type: ${ct}`);
+          }
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength < 28) {
+            throw new Error(`GLB payload too small (${buf.byteLength} bytes)`);
+          }
+          const magic = new DataView(buf).getUint32(0, true);
+          if (magic !== 0x46546c67) {
+            throw new Error('Invalid GLB binary header');
+          }
+          arrayBuffer = buf;
           break;
         }
         if (res.status === 429 || res.status === 502 || res.status === 503) {
@@ -47,6 +70,8 @@ export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
           await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
           continue;
         }
+      } finally {
+        window.clearTimeout(timeoutId);
       }
     }
 
@@ -71,8 +96,8 @@ export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
       );
     });
   })().catch((err) => {
-    glbPromiseCache.delete(uid);
-    console.warn('[3D] Failed to load Sketchfab model', uid, err);
+    glbPromiseCache.delete(normalizedUid);
+    console.warn('[3D] Failed to load Sketchfab model', normalizedUid, err);
     throw err;
   });
 
@@ -80,7 +105,7 @@ export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
     const oldestKey = glbPromiseCache.keys().next().value;
     if (oldestKey) glbPromiseCache.delete(oldestKey);
   }
-  glbPromiseCache.set(uid, promise);
+  glbPromiseCache.set(normalizedUid, promise);
   return promise;
 }
 
@@ -160,12 +185,19 @@ export function SketchfabLiveViewport({
       renderer = new THREE.WebGLRenderer({
         antialias: true,
         alpha: true,
-        powerPreference: 'high-performance',
+        powerPreference: 'default',
       });
-    } catch (err) {
-      console.warn('[3D] WebGLRenderer init failed:', err);
-      setStatus('error');
-      return;
+    } catch {
+      try {
+        renderer = new THREE.WebGLRenderer({
+          antialias: false,
+          alpha: true,
+        });
+      } catch (err) {
+        console.warn('[3D] WebGLRenderer init failed:', err);
+        setStatus('error');
+        return;
+      }
     }
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
@@ -178,11 +210,22 @@ export function SketchfabLiveViewport({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
+    let contextLost = false;
+    let modelLoaded = false;
     const onContextLost = (e: Event) => {
       e.preventDefault();
+      contextLost = true;
       if (!disposed) setStatus('error');
     };
-    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    const onContextRestored = () => {
+      contextLost = false;
+      if (!disposed) {
+        resize();
+        if (modelLoaded) setStatus('ready');
+      }
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
 
     const scene = new THREE.Scene();
     let envTarget: THREE.WebGLRenderTarget | null = null;
@@ -253,28 +296,54 @@ export function SketchfabLiveViewport({
         box.getSize(size);
         box.getCenter(center);
 
-        const maxDim = Math.max(size.x, size.y, size.z, 0.001);
-        const targetSize = 1.9;
-        const scale = targetSize / maxDim;
+        const validBox =
+          Number.isFinite(size.x) &&
+          Number.isFinite(size.y) &&
+          Number.isFinite(size.z) &&
+          Number.isFinite(center.x) &&
+          Number.isFinite(center.y) &&
+          Number.isFinite(center.z) &&
+          Math.max(size.x, size.y, size.z) > 0.0001;
 
         const pivot = new THREE.Group();
-        cloned.scale.setScalar(scale);
-        cloned.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+        if (validBox) {
+          const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+          const targetSize = 1.9;
+          const scale = targetSize / maxDim;
+          cloned.scale.setScalar(scale);
+          cloned.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+        }
         pivot.add(cloned);
         scene.add(pivot);
 
         pivot.updateMatrixWorld(true);
         const normBox = new THREE.Box3().setFromObject(pivot);
-        const normSize = new THREE.Vector3();
-        const normCenter = new THREE.Vector3();
-        normBox.getSize(normSize);
-        normBox.getCenter(normCenter);
+        const normSize = new THREE.Vector3(1.2, 1.8, 1.0);
+        const normCenter = new THREE.Vector3(0, 0.9, 0);
+        if (!normBox.isEmpty()) {
+          const tmpSize = new THREE.Vector3();
+          const tmpCenter = new THREE.Vector3();
+          normBox.getSize(tmpSize);
+          normBox.getCenter(tmpCenter);
+          if (
+            Number.isFinite(tmpSize.x) &&
+            Number.isFinite(tmpSize.y) &&
+            Number.isFinite(tmpSize.z) &&
+            Number.isFinite(tmpCenter.x) &&
+            Number.isFinite(tmpCenter.y) &&
+            Number.isFinite(tmpCenter.z)
+          ) {
+            normSize.copy(tmpSize);
+            normCenter.copy(tmpCenter);
+          }
+        }
 
         const fovRad = THREE.MathUtils.degToRad(camera.fov);
         const aspect = Math.max(0.5, camera.aspect);
         const fitH = normSize.y / (2 * Math.tan(fovRad / 2));
         const fitW = normSize.x / (2 * Math.tan(fovRad / 2) * aspect);
-        const distance = Math.max(fitH, fitW, normSize.z * 0.7) * fitPadding + normSize.z * 0.35;
+        const rawDist = Math.max(fitH, fitW, normSize.z * 0.7) * fitPadding + normSize.z * 0.35;
+        const distance = Number.isFinite(rawDist) && rawDist > 0.2 ? rawDist : 3.2;
 
         controls.target.copy(normCenter);
         camera.position.set(
@@ -308,7 +377,8 @@ export function SketchfabLiveViewport({
           }
         }
 
-        setStatus('ready');
+        modelLoaded = true;
+        if (!contextLost) setStatus('ready');
       })
       .catch((err) => {
         console.warn('[3D] Viewport render failed for', uid, err);
@@ -321,15 +391,23 @@ export function SketchfabLiveViewport({
     const tick = () => {
       if (disposed) return;
       rafId = requestAnimationFrame(tick);
-      if (document.hidden) return;
+      if (document.hidden || contextLost) return;
       const now = performance.now();
       const delta = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
       lastNow = now;
       if (mixerRef.current) {
-        mixerRef.current.update(delta);
+        try {
+          mixerRef.current.update(delta);
+        } catch {
+          mixerRef.current = null;
+        }
       }
       controls.update();
-      renderer.render(scene, camera);
+      try {
+        renderer.render(scene, camera);
+      } catch {
+        // Ignore transient GPU frame error
+      }
     };
     tick();
 
@@ -338,12 +416,23 @@ export function SketchfabLiveViewport({
       cancelAnimationFrame(rafId);
       ro.disconnect();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       mixerRef.current?.stopAllAction();
       mixerRef.current = null;
       actionsRef.current = [];
+      scene.clear();
       controls.dispose();
       envTarget?.dispose();
+      renderer.renderLists.dispose();
       renderer.dispose();
+      try {
+        renderer.forceContextLoss();
+      } catch {
+        // Ignore if context was already lost
+      }
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
     };
   }, [uid, interactive, fitPadding, retryNonce]);
 
@@ -374,7 +463,7 @@ export function SketchfabLiveViewport({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              glbPromiseCache.delete(uid);
+              glbPromiseCache.delete(uid.trim().toLowerCase());
               setRetryNonce((n) => n + 1);
             }}
             className="px-3.5 py-1.5 rounded-full bg-[#6C151E] hover:brightness-110 border border-[#F5DABF]/40 text-[#F5DABF] text-[11px] font-bold cursor-pointer"

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { CATEGORIES, hasPlan, planCapacity } from '../i18n';
 import { SAMPLE_STREAMS } from '../data/mockSeed';
+import { auth } from '../lib/firebase';
 import { usePopcorn } from '../store/usePopcornStore';
 import type {
   CatalogItem,
@@ -32,7 +33,13 @@ type SourceLangTab = 'all' | 'multi' | 'fr' | 'en' | 'other';
 function normalizeEmbedInput(raw: string): string {
   const url = raw.trim();
   const yt = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{6,})/);
-  if (yt) return `https://www.youtube.com/embed/${yt[1]}?autoplay=1&enablejsapi=1&rel=0&playsinline=1`;
+  if (yt) {
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? `&origin=${encodeURIComponent(window.location.origin)}`
+        : '';
+    return `https://www.youtube.com/embed/${yt[1]}?autoplay=1&enablejsapi=1&rel=0&playsinline=1${origin}`;
+  }
   return url;
 }
 
@@ -85,6 +92,15 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
   const [embedUrl, setEmbedUrl] = useState('https://www.youtube.com/watch?v=eRsGyueVLvQ');
   const [uploadedName, setUploadedName] = useState<string | null>(null);
   const [uploadedUrl, setUploadedUrl] = useState<string>('');
+  const [uploadedToCloud, setUploadedToCloud] = useState(false);
+  const [r2Status, setR2Status] = useState<{
+    checked: boolean;
+    configured: boolean;
+    maxUploadBytes: number;
+  }>({ checked: false, configured: false, maxUploadBytes: 2 * 1024 * 1024 * 1024 });
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [visibility, setVisibility] = useState<RoomVisibility>(defaultVisibility);
   const [capacity, setCapacity] = useState<number>(Math.max(2, Math.min(10, maxSeats)));
   const [customCode, setCustomCode] = useState('');
@@ -92,6 +108,29 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [closingActive, setClosingActive] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/r2/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setR2Status({
+          checked: true,
+          configured: Boolean(data.configured),
+          maxUploadBytes:
+            typeof data.maxUploadBytes === 'number' && data.maxUploadBytes > 0
+              ? data.maxUploadBytes
+              : 2 * 1024 * 1024 * 1024,
+        });
+      })
+      .catch(() => {
+        if (active) setR2Status((prev) => ({ ...prev, checked: true }));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     setCapacity((prev) => Math.max(2, Math.min(maxSeats, prev)));
@@ -207,15 +246,103 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const saved = addMediaFile(file);
-    setUploadedName(saved.originalName);
-    setUploadedUrl(saved.objectUrl);
+    setUploadError(null);
+    setUploadedToCloud(false);
+
     if (!title.trim() || catalog.some((c) => c.title === title)) {
       const cleanName = file.name.replace(/\.[^.]+$/, '').replace(/[._]/g, ' ');
       setTitle(cleanName);
+    }
+
+    if (file.size > r2Status.maxUploadBytes) {
+      setUploadError('Fichier trop volumineux (maximum 2 Go).');
+      return;
+    }
+
+    if (!r2Status.configured) {
+      const saved = addMediaFile(file);
+      setUploadedName(saved.originalName);
+      setUploadedUrl(saved.objectUrl);
+      return;
+    }
+
+    const user = auth.currentUser;
+    if (!user) {
+      setUploadError('Connectez-vous pour importer une vidéo vers Cloudflare R2.');
+      return;
+    }
+
+    setUploading(true);
+    setUploadProgress(0);
+    setUploadedName(file.name);
+    setUploadedUrl('');
+
+    try {
+      const idToken = await user.getIdToken();
+      const presignRes = await fetch('/api/r2/presign-upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          fileName: file.name,
+          contentType: file.type || 'video/mp4',
+          size: file.size,
+        }),
+      });
+      const presignData = (await presignRes.json().catch(() => null)) as {
+        ok?: boolean;
+        uploadUrl?: string;
+        playbackUrl?: string;
+        contentType?: string;
+        error?: string;
+      } | null;
+
+      if (!presignRes.ok || !presignData?.ok || !presignData.uploadUrl || !presignData.playbackUrl) {
+        throw new Error(presignData?.error || 'Impossible de préparer l’envoi Cloudflare R2.');
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', presignData.uploadUrl!, true);
+        xhr.setRequestHeader('Content-Type', presignData.contentType || file.type || 'video/mp4');
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            setUploadProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            reject(new Error(`Échec de l’envoi vers R2 (HTTP ${xhr.status}).`));
+          }
+        };
+        xhr.onerror = () => {
+          reject(
+            new Error(
+              'Envoi bloqué par le navigateur : vérifiez la règle CORS du bucket Cloudflare R2 (autoriser PUT depuis ce domaine).'
+            )
+          );
+        };
+        xhr.send(file);
+      });
+
+      setUploadProgress(100);
+      setUploadedUrl(presignData.playbackUrl);
+      setUploadedToCloud(true);
+    } catch (err) {
+      setUploadedUrl('');
+      setUploadedToCloud(false);
+      setUploadError(
+        err instanceof Error ? err.message : 'Erreur lors de l’envoi de la vidéo vers Cloudflare R2.'
+      );
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -276,6 +403,16 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
                       ? 'vidsrc'
                       : 'custom_embed';
     } else if (method === 'upload') {
+      if (uploading) {
+        setSubmitError('Patientez jusqu’à la fin de l’envoi vers Cloudflare R2.');
+        setSubmitting(false);
+        return;
+      }
+      if (uploadError && !uploadedUrl) {
+        setSubmitError(uploadError);
+        setSubmitting(false);
+        return;
+      }
       sourceType = 'upload';
       sourceProvider = 'upload';
       sourceUrl = uploadedUrl || SAMPLE_STREAMS.bunny;
@@ -686,24 +823,67 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
               )}
 
               {method === 'upload' && (
-                <div className="space-y-2">
+                <div className="space-y-3">
                   <input
                     ref={fileRef}
                     type="file"
-                    accept="video/*"
+                    accept="video/mp4,video/webm,video/quicktime,video/x-matroska,video/ogg,video/*"
                     onChange={handleFileChange}
                     className="hidden"
                   />
                   <button
                     type="button"
+                    disabled={uploading}
                     onClick={() => fileRef.current?.click()}
-                    className="w-full py-10 rounded-[16px] border-2 border-dashed border-[#F5DABF]/45 hover:border-[#F5DABF] bg-[#6C151E]/25 flex flex-col items-center gap-2 transition-colors cursor-pointer"
+                    className="w-full py-9 px-4 rounded-[16px] border-2 border-dashed border-[#F5DABF]/45 hover:border-[#F5DABF] disabled:opacity-75 bg-[#6C151E]/25 flex flex-col items-center gap-2 transition-colors cursor-pointer"
                   >
-                    <Upload className="w-6 h-6 text-white" />
-                    <span className="text-sm font-semibold text-white">
-                      {uploadedName ? uploadedName : t.create.chooseFile}
+                    {uploading ? (
+                      <Loader2 className="w-6 h-6 text-[#F5DABF] animate-spin" />
+                    ) : uploadedToCloud ? (
+                      <Check className="w-6 h-6 text-emerald-300" />
+                    ) : (
+                      <Upload className="w-6 h-6 text-white" />
+                    )}
+                    <span className="text-sm font-semibold text-white text-center">
+                      {uploading
+                        ? `Envoi vers Cloudflare R2… ${uploadProgress}%`
+                        : uploadedName
+                          ? uploadedName
+                          : t.create.chooseFile}
                     </span>
+                    {uploadedToCloud && !uploading && (
+                      <span className="text-[11px] font-medium text-emerald-200">
+                        Hébergée sur Cloudflare R2 · visible et synchronisée pour toute la salle
+                      </span>
+                    )}
                   </button>
+
+                  {uploading && (
+                    <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-[#F5DABF] transition-all duration-150"
+                        style={{ width: `${uploadProgress}%` }}
+                      />
+                    </div>
+                  )}
+
+                  {uploadError && (
+                    <div className="rounded-xl bg-[#E0745E]/18 border border-[#E0745E]/45 px-3.5 py-2.5 text-xs text-[#FCD5CE]">
+                      {uploadError}
+                    </div>
+                  )}
+
+                  {r2Status.checked && !r2Status.configured && (
+                    <div className="rounded-xl bg-amber-500/12 border border-amber-300/35 px-3.5 py-2.5 text-[11px] text-amber-100 leading-relaxed">
+                      Stockage Cloudflare R2 non encore activé : ajoutez{' '}
+                      <span className="font-mono font-semibold">R2_ACCOUNT_ID</span>,{' '}
+                      <span className="font-mono font-semibold">R2_ACCESS_KEY_ID</span>,{' '}
+                      <span className="font-mono font-semibold">R2_SECRET_ACCESS_KEY</span> et{' '}
+                      <span className="font-mono font-semibold">R2_BUCKET_NAME</span> dans les Secrets
+                      (et <span className="font-mono font-semibold">R2_PUBLIC_URL</span> en option). Sans R2,
+                      le fichier ne sera lisible que sur votre propre appareil.
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -883,7 +1063,7 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
 
           <button
             type="submit"
-            disabled={submitting || freeBlockedByActiveRoom}
+            disabled={submitting || uploading || freeBlockedByActiveRoom}
             className="w-full py-3.5 rounded-full bg-white text-[#1C1410] hover:bg-[#F5DABF] disabled:opacity-50 disabled:cursor-not-allowed font-bold text-sm inline-flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer"
           >
             {submitting ? (

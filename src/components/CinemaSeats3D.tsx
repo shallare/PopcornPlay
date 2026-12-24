@@ -484,11 +484,18 @@ function SketchfabGlbStage({
       renderer = new THREE.WebGLRenderer({
         antialias: true,
         alpha: true,
-        powerPreference: 'high-performance',
+        powerPreference: 'default',
       });
     } catch {
-      propsRef.current.onFallback();
-      return;
+      try {
+        renderer = new THREE.WebGLRenderer({
+          antialias: false,
+          alpha: true,
+        });
+      } catch {
+        propsRef.current.onFallback();
+        return;
+      }
     }
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
@@ -506,7 +513,11 @@ function SketchfabGlbStage({
     const onContextLost = (e: Event) => {
       e.preventDefault();
     };
+    const onContextRestored = () => {
+      renderer.setSize(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight), false);
+    };
     renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
 
     const scene = new THREE.Scene();
     let envTarget: THREE.WebGLRenderTarget | null = null;
@@ -969,14 +980,25 @@ function SketchfabGlbStage({
       cancelAnimationFrame(rafId);
       ro.disconnect();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       renderer.domElement.removeEventListener('pointerdown', onDown);
       renderer.domElement.removeEventListener('pointermove', onMove);
       renderer.domElement.removeEventListener('pointerup', onUp);
+      scene.clear();
       controls.dispose();
       disposables.forEach((d) => d.dispose());
       avatarTexCache.forEach((t) => t.dispose());
       envTarget?.dispose();
+      renderer.renderLists.dispose();
       renderer.dispose();
+      try {
+        renderer.forceContextLoss();
+      } catch {
+        // Ignore if context was already lost
+      }
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
     };
   }, [totalSeats, perRow]);
 

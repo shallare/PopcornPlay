@@ -69,7 +69,12 @@ const REACTIONS: { type: ReactionType; minPlan?: 'loge' }[] = [
 
 function extractYoutubeEmbed(url: string): string | null {
   const m = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{6,})/);
-  return m ? `https://www.youtube.com/embed/${m[1]}?autoplay=1&enablejsapi=1&rel=0&playsinline=1` : null;
+  if (!m) return null;
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? `&origin=${encodeURIComponent(window.location.origin)}`
+      : '';
+  return `https://www.youtube.com/embed/${m[1]}?autoplay=1&enablejsapi=1&rel=0&playsinline=1${origin}`;
 }
 
 export function CinemaRoom({ roomCode }: { roomCode: string }) {
@@ -847,8 +852,87 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   // Listen to internal PopcornPlay (/vl/*), CineFlix (cineflix-embed) & VidLink events
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      const payload = event.data;
+      let payload = event.data;
+      if (typeof payload === 'string') {
+        const trimmed = payload.trim();
+        if (!trimmed.startsWith('{')) return;
+        try {
+          payload = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+      }
       if (!payload || typeof payload !== 'object') return;
+
+      // YouTube IFrame API events (infoDelivery / initialDelivery / onStateChange)
+      if (
+        (event.origin.includes('youtube.com') || event.origin.includes('youtube-nocookie.com')) &&
+        (payload.event === 'infoDelivery' ||
+          payload.event === 'initialDelivery' ||
+          payload.event === 'onStateChange')
+      ) {
+        const info = (payload.info && typeof payload.info === 'object' ? payload.info : {}) as {
+          currentTime?: number;
+          duration?: number;
+          playerState?: number;
+        };
+        const rawState =
+          typeof info.playerState === 'number'
+            ? info.playerState
+            : payload.event === 'onStateChange' && typeof payload.info === 'number'
+              ? payload.info
+              : undefined;
+        const nextDur = typeof info.duration === 'number' && info.duration > 0 ? info.duration : undefined;
+        const nextPos =
+          typeof info.currentTime === 'number' && info.currentTime >= 0 ? info.currentTime : undefined;
+        if (nextPos !== undefined || nextDur !== undefined) {
+          syncTimeDom(nextPos, nextDur);
+          if (nextPos !== undefined) {
+            lastIframeKnownPosRef.current = nextPos;
+            lastIframeKnownAtRef.current = Date.now();
+          }
+        }
+        if (rawState === 1 || rawState === 2 || rawState === 0) {
+          const ytPlaying = rawState === 1;
+          lastIframeStatusRef.current = ytPlaying ? 'playing' : 'paused';
+          lastIframeKnownAtRef.current = Date.now();
+          setIsPlaying(ytPlaying);
+          if (rawState === 0) setEndingLeft(120);
+          if (isControllerRef.current) {
+            const roomPb = roomRef.current?.playback_state;
+            const prevPlaying = roomPb?.status === 'playing';
+            const expectedPos = roomPb ? computeCompensatedPos(roomPb, false) ?? roomPb.position : 0;
+            const now = Date.now();
+            const jumped =
+              nextPos !== undefined &&
+              Math.abs(nextPos - expectedPos) > 0.9 &&
+              now - lastIframeSyncBroadcastAtRef.current > 300;
+            if (ytPlaying !== prevPlaying || jumped) {
+              lastIframeSyncBroadcastAtRef.current = now;
+              broadcastPlaybackRef.current({
+                status: ytPlaying ? 'playing' : 'paused',
+                position: nextPos ?? playbackPosRef.current,
+                duration: nextDur ?? playbackDurRef.current,
+                forceSeek: true,
+              });
+            }
+          }
+        } else if (isControllerRef.current && nextPos !== undefined) {
+          const roomPb = roomRef.current?.playback_state;
+          const expectedPos = roomPb ? computeCompensatedPos(roomPb, false) ?? roomPb.position : 0;
+          const now = Date.now();
+          if (Math.abs(nextPos - expectedPos) > 1.2 && now - lastIframeSyncBroadcastAtRef.current > 350) {
+            lastIframeSyncBroadcastAtRef.current = now;
+            broadcastPlaybackRef.current({
+              status: lastIframeStatusRef.current ?? (isPlayingRef.current ? 'playing' : 'paused'),
+              position: nextPos,
+              duration: nextDur ?? playbackDurRef.current,
+              forceSeek: true,
+            });
+          }
+        }
+        return;
+      }
 
       if (event.origin === 'https://cineflix.click' && payload.source === 'cineflix-embed') {
         const ev = String(payload.event || '');
@@ -2359,6 +2443,20 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                         title={room.title}
                         referrerPolicy="origin"
                         onLoad={() => {
+                          if (youtubeEmbedUrl) {
+                            const win = iframeRef.current?.contentWindow;
+                            if (win) {
+                              win.postMessage(JSON.stringify({ event: 'listening', id: 1 }), '*');
+                              win.postMessage(
+                                JSON.stringify({
+                                  event: 'command',
+                                  func: 'addEventListener',
+                                  args: ['onStateChange'],
+                                }),
+                                '*'
+                              );
+                            }
+                          }
                           if (!isControllerRef.current && roomRef.current?.playback_state) {
                             window.setTimeout(() => {
                               if (roomRef.current?.playback_state) {

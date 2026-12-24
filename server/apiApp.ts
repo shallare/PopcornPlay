@@ -22,6 +22,15 @@ import {
   resolveFreeFlixStream,
   srtToWebVtt,
 } from './freeflix.js';
+import {
+  R2_MAX_UPLOAD_BYTES,
+  buildR2PlaybackUrl,
+  buildR2VideoKey,
+  getR2Config,
+  isValidR2VideoKey,
+  presignR2Url,
+  resolveAllowedVideoFormat,
+} from './r2.js';
 
 if (typeof process.loadEnvFile === 'function') {
   try {
@@ -3146,6 +3155,170 @@ export function createApiApp() {
       console.error('[LiveKit] Failed to mint access token:', err);
       res.status(500).json({ ok: false, enabled: false, error: 'Impossible de générer le jeton vocal LiveKit.' });
     }
+  });
+
+  // Cloudflare R2 video upload storage (S3-compatible presigned PUT/GET)
+  let cachedFirebaseWebApiKey: string | null | undefined;
+  const getFirebaseWebApiKey = (): string | null => {
+    if (cachedFirebaseWebApiKey !== undefined) return cachedFirebaseWebApiKey;
+    const envKey = (process.env.FIREBASE_WEB_API_KEY || '').trim();
+    if (envKey) {
+      cachedFirebaseWebApiKey = envKey;
+      return envKey;
+    }
+    try {
+      const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+      const raw = fs.readFileSync(cfgPath, 'utf8');
+      const parsed = JSON.parse(raw) as { apiKey?: string };
+      cachedFirebaseWebApiKey =
+        typeof parsed.apiKey === 'string' && parsed.apiKey.trim() ? parsed.apiKey.trim() : null;
+      return cachedFirebaseWebApiKey;
+    } catch {
+      cachedFirebaseWebApiKey = null;
+      return null;
+    }
+  };
+
+  const verifyFirebaseIdToken = async (authHeader: string | undefined): Promise<string | null> => {
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken || idToken.length > 4096) return null;
+    const apiKey = getFirebaseWebApiKey();
+    if (!apiKey) return null;
+    try {
+      const resp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as { users?: Array<{ localId?: string; disabled?: boolean }> };
+      const user = data.users?.[0];
+      if (!user || user.disabled || !user.localId) return null;
+      return user.localId;
+    } catch {
+      return null;
+    }
+  };
+
+  const r2UploadBuckets = new Map<string, number[]>();
+
+  app.get('/api/r2/status', (_req, res) => {
+    const cfg = getR2Config();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      configured: Boolean(cfg),
+      hasPublicUrl: Boolean(cfg?.publicUrl),
+      maxUploadBytes: R2_MAX_UPLOAD_BYTES,
+    });
+  });
+
+  app.post('/api/r2/presign-upload', async (req, res) => {
+    const cfg = getR2Config();
+    if (!cfg) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'Cloudflare R2 n’est pas encore configuré sur le serveur.',
+      });
+      return;
+    }
+
+    const uid = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!uid) {
+      res.status(401).json({
+        ok: false,
+        error: 'Connectez-vous pour importer une vidéo sur Cloudflare R2.',
+      });
+      return;
+    }
+
+    // Per-user rate limit: 15 presigned uploads per 10 minutes
+    const now = Date.now();
+    const recent = (r2UploadBuckets.get(uid) || []).filter((ts) => now - ts < 10 * 60_000);
+    if (recent.length >= 15) {
+      res.status(429).json({
+        ok: false,
+        error: 'Trop d’imports vidéo récents. Patientez quelques minutes.',
+      });
+      return;
+    }
+    recent.push(now);
+    r2UploadBuckets.set(uid, recent);
+
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
+    const contentType = typeof req.body?.contentType === 'string' ? req.body.contentType.trim() : '';
+    const size = Number(req.body?.size);
+
+    const format = resolveAllowedVideoFormat(fileName, contentType);
+    if (!format) {
+      res.status(400).json({
+        ok: false,
+        error: 'Format vidéo non pris en charge (MP4, WebM, MOV, MKV, OGV uniquement).',
+      });
+      return;
+    }
+    if (!Number.isFinite(size) || size <= 0 || size > R2_MAX_UPLOAD_BYTES) {
+      res.status(400).json({
+        ok: false,
+        error: 'Taille de fichier invalide (maximum 2 Go).',
+      });
+      return;
+    }
+
+    try {
+      const key = buildR2VideoKey(uid, format.ext);
+      const expiresIn = 900;
+      const uploadUrl = presignR2Url(cfg, {
+        method: 'PUT',
+        key,
+        expiresInSeconds: expiresIn,
+      });
+      const playbackUrl = buildR2PlaybackUrl(cfg, key);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        key,
+        contentType: format.mimeType,
+        uploadUrl,
+        playbackUrl,
+        expiresIn,
+        maxUploadBytes: R2_MAX_UPLOAD_BYTES,
+      });
+    } catch (err) {
+      console.error('[R2] Failed to presign upload URL:', err);
+      res.status(500).json({
+        ok: false,
+        error: 'Impossible de préparer l’envoi vers Cloudflare R2.',
+      });
+    }
+  });
+
+  app.get('/api/r2/media/{*splat}', (req, res) => {
+    const cfg = getR2Config();
+    if (!cfg) {
+      res.status(503).json({ ok: false, error: 'Cloudflare R2 non configuré.' });
+      return;
+    }
+    const rawSplat = req.params.splat;
+    const key = Array.isArray(rawSplat) ? rawSplat.join('/') : String(rawSplat || '');
+    if (!isValidR2VideoKey(key)) {
+      res.status(400).json({ ok: false, error: 'Clé vidéo invalide.' });
+      return;
+    }
+    const signedGetUrl = presignR2Url(cfg, {
+      method: 'GET',
+      key,
+      expiresInSeconds: 6 * 3600,
+    });
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.redirect(302, signedGetUrl);
   });
 
   return app;
