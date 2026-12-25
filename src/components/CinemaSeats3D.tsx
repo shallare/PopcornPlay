@@ -991,11 +991,6 @@ function SketchfabGlbStage({
       envTarget?.dispose();
       renderer.renderLists.dispose();
       renderer.dispose();
-      try {
-        renderer.forceContextLoss();
-      } catch {
-        // Ignore if context was already lost
-      }
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }

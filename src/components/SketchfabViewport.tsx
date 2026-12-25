@@ -280,6 +280,7 @@ export function SketchfabLiveViewport({
   const activeIdxRef = useRef(0);
 
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [errorReason, setErrorReason] = useState<'missing_api' | 'needs_token' | 'webgl' | 'generic'>('generic');
   const [animNames, setAnimNames] = useState<string[]>([]);
   const [animIndex, setAnimIndex] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -328,6 +329,7 @@ export function SketchfabLiveViewport({
         });
       } catch (err) {
         console.warn('[3D] WebGLRenderer init failed:', err);
+        setErrorReason('webgl');
         setStatus('error');
         return;
       }
@@ -348,7 +350,10 @@ export function SketchfabLiveViewport({
     const onContextLost = (e: Event) => {
       e.preventDefault();
       contextLost = true;
-      if (!disposed) setStatus('error');
+      if (!disposed) {
+        setErrorReason('webgl');
+        setStatus('error');
+      }
     };
     const onContextRestored = () => {
       contextLost = false;
@@ -515,7 +520,13 @@ export function SketchfabLiveViewport({
       })
       .catch((err) => {
         console.warn('[3D] Viewport render failed for', uid, err);
-        if (!disposed) setStatus('error');
+        if (!disposed) {
+          const st = (err as { status?: number })?.status;
+          if (st === 404) setErrorReason('missing_api');
+          else if (st === 503) setErrorReason('needs_token');
+          else setErrorReason('generic');
+          setStatus('error');
+        }
       });
 
     let lastNow = performance.now();
@@ -558,11 +569,6 @@ export function SketchfabLiveViewport({
       envTarget?.dispose();
       renderer.renderLists.dispose();
       renderer.dispose();
-      try {
-        renderer.forceContextLoss();
-      } catch {
-        // Ignore if context was already lost
-      }
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
@@ -589,8 +595,14 @@ export function SketchfabLiveViewport({
 
       {status === 'error' && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 p-3 text-center">
-          <p className="text-[11px] font-medium text-white/75">
-            Modèle 3D indisponible pour le moment
+          <p className="text-[11px] font-medium text-white/80">
+            {errorReason === 'missing_api'
+              ? 'Serveur 3D introuvable sur ce lien (404)'
+              : errorReason === 'needs_token'
+                ? 'Clé Sketchfab manquante côté serveur'
+                : errorReason === 'webgl'
+                  ? 'Rendu WebGL indisponible sur ce navigateur'
+                  : 'Modèle 3D indisponible pour le moment'}
           </p>
           <button
             type="button"
