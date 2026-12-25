@@ -43,6 +43,9 @@ const CreateRoomView = lazy(() =>
 const ExploreView = lazy(() =>
   import('./components/ExploreView').then((m) => ({ default: m.ExploreView }))
 );
+const FriendsView = lazy(() =>
+  import('./components/FriendsView').then((m) => ({ default: m.FriendsView }))
+);
 const JoinModal = lazy(() =>
   import('./components/JoinModal').then((m) => ({ default: m.JoinModal }))
 );
@@ -89,6 +92,8 @@ function AppShell() {
     roomInvites,
     respondRoomInvite,
     rooms,
+    friends,
+    savedCodeRooms,
   } = usePopcorn();
   const [joinOpen, setJoinOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -178,18 +183,27 @@ function AppShell() {
     { id: 'profile', label: 'Profil', icon: User },
   ];
 
-  const scheduledRooms = rooms.filter((r) => r.status === 'scheduled');
+  const scheduledRooms = rooms.filter(
+    (r) =>
+      r.status === 'scheduled' &&
+      (r.host_id === profile.id ||
+        r.members.some((m) => m.user_id === profile.id) ||
+        friends.some((f) => f.uid === r.host_id) ||
+        savedCodeRooms.some((s) => s.roomId === r.id))
+  );
   const pendingCount =
     joinRequests.length +
     incomingFriendRequests.length +
     roomInvites.length +
     scheduledRooms.length;
+  const activeFriendsCount = friends.filter((f) => f.status !== 'offline').length;
 
   const isTopHomeActive =
     activeTab === 'feed' && homeFilter === 'home' && selectedPlatform === 'ALL';
   const isTopSeriesActive = activeTab === 'feed' && homeFilter === 'series';
   const isTopAnimActive = activeTab === 'feed' && homeFilter === 'animations';
   const isTopCatActive = activeTab === 'feed' && selectedPlatform !== 'ALL';
+  const isTopFriendsActive = activeTab === 'friends';
 
   return (
     <div className="min-h-screen md:h-[100dvh] md:overflow-hidden overflow-x-hidden relative flex items-start md:items-center justify-center p-0 md:px-[15px] md:py-5 lg:py-6">
@@ -362,6 +376,29 @@ function AppShell() {
                     </div>
                   )}
                 </div>
+
+                {friends.length >= 1 && (
+                  <button
+                    onClick={() => {
+                      setActiveTab('friends');
+                      setCatOpen(false);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                      isTopFriendsActive
+                        ? 'bg-white/24 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.38)]'
+                        : 'text-white/80 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5 text-[#F5DABF]" />
+                    <span>Amis</span>
+                    {activeFriendsCount > 0 && (
+                      <span className="inline-flex items-center gap-1 ml-0.5 text-[10px] font-bold text-emerald-300 tabular-nums">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                        {activeFriendsCount}
+                      </span>
+                    )}
+                  </button>
+                )}
               </nav>
 
               {/* Right Corner: Join Code + Notifications + Profile Pill */}
@@ -556,14 +593,15 @@ function AppShell() {
               </div>
             </div>
 
-            {/* Mobile Quick Feed Filter Strip (Accueil · Séries · Animations · Plateformes) */}
-            {activeTab === 'feed' && (
+            {/* Mobile Quick Feed Filter Strip (Accueil · Séries · Animations · Plateformes · Amis) */}
+            {(activeTab === 'feed' || (activeTab === 'friends' && friends.length >= 1)) && (
               <div className="md:hidden px-3.5 pb-2 relative" ref={mobileCatMenuRef}>
                 <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar">
                   <button
                     onClick={() => {
                       setHomeFilter('home');
                       setSelectedPlatform('ALL');
+                      setActiveTab('feed');
                       setCatOpen(false);
                     }}
                     className={`px-3 py-1.5 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
@@ -616,6 +654,26 @@ function AppShell() {
                     </span>
                     <ChevronDown className="w-3 h-3 text-white/80" />
                   </button>
+
+                  {friends.length >= 1 && (
+                    <button
+                      onClick={() => {
+                        setActiveTab('friends');
+                        setCatOpen(false);
+                      }}
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        isTopFriendsActive
+                          ? 'bg-white/24 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.38)]'
+                          : 'glass-clear text-white/80'
+                      }`}
+                    >
+                      <Users className="w-3 h-3 text-[#F5DABF]" />
+                      <span>Amis</span>
+                      {activeFriendsCount > 0 && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                      )}
+                    </button>
+                  )}
                 </div>
 
                 {catOpen && (
@@ -679,6 +737,7 @@ function AppShell() {
                   <LibraryView onSelectCatalogForRoom={handleSelectCatalogForRoom} />
                 )}
                 {activeTab === 'settings' && <SettingsView />}
+                {activeTab === 'friends' && <FriendsView />}
                 {activeTab === 'characters' && <CharactersGalleryView />}
                 {activeTab === 'profile' && <ProfileView />}
               </Suspense>

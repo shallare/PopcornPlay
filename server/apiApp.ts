@@ -2267,28 +2267,44 @@ export function createApiApp() {
   };
 
   const getSketchfabToken = (): string => {
-    const raw = process.env.SKETCHFAB_API_TOKEN || '';
-    return raw
-      .replace(/[\u200B-\u200D\uFEFF]/g, '')
-      .trim()
-      .replace(/^["']+|["']+$/g, '')
-      .replace(/^Token\s+/i, '')
-      .trim();
+    const candidates = [
+      process.env.SKETCHFAB_API_TOKEN,
+      process.env.SKETCHFAB_API_KEY,
+      process.env.SKETCHFAB_API,
+    ];
+    for (const candidate of candidates) {
+      const cleaned = (candidate || '')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .trim()
+        .replace(/^["']+|["']+$/g, '')
+        .replace(/^Token\s+/i, '')
+        .trim();
+      if (cleaned) return cleaned;
+    }
+    return '';
   };
 
   app.get('/api/sketchfab/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const configured = Boolean(getSketchfabToken());
-    res.json({ configured });
+    const envName = process.env.VERCEL === '1' || process.env.VERCEL_ENV
+      ? 'vercel'
+      : process.env.K_SERVICE || process.env.NODE_ENV || 'node';
+    res.json({ configured, env: envName });
   });
 
   app.get('/api/sketchfab/model/:uid', async (req, res) => {
     const token = getSketchfabToken();
     if (!token) {
+      const envName = process.env.VERCEL === '1' || process.env.VERCEL_ENV
+        ? 'vercel'
+        : process.env.K_SERVICE || process.env.NODE_ENV || 'node';
+      res.setHeader('Cache-Control', 'no-store');
       res.status(503).json({
         ok: false,
         needsToken: true,
         reason: 'missing_token',
-        error: 'SKETCHFAB_API_TOKEN not configured',
+        error: `SKETCHFAB_API_TOKEN not configured [${envName}]`,
       });
       return;
     }
@@ -3056,8 +3072,15 @@ export function createApiApp() {
     ];
     let hasTurn = false;
 
-    const cfTurnKeyId = (process.env.CLOUDFLARE_TURN_KEY_ID || '').trim();
-    const cfTurnApiToken = (process.env.CLOUDFLARE_TURN_API_TOKEN || '').trim();
+    const cleanEnvVal = (v?: string) =>
+      (v || '')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .trim()
+        .replace(/^["']+|["']+$/g, '')
+        .trim();
+    const cfTurnKeyId = cleanEnvVal(process.env.CLOUDFLARE_TURN_KEY_ID);
+    const cfTurnApiToken = cleanEnvVal(process.env.CLOUDFLARE_TURN_API_TOKEN).replace(/^Bearer\s+/i, '').trim();
+    let turnUpstreamStatus: number | null = null;
     if (cfTurnKeyId && cfTurnApiToken && /^[A-Za-z0-9_-]{8,128}$/.test(cfTurnKeyId)) {
       const cacheKey = `cf_turn:${cfTurnKeyId}`;
       const hit = cache.get(cacheKey);
@@ -3096,6 +3119,7 @@ export function createApiApp() {
               cache.set(cacheKey, { expiresAt: Date.now() + 12 * 60 * 60_000, data: cfServers });
             }
           } else {
+            turnUpstreamStatus = cfRes.status;
             console.warn('[Cloudflare TURN] Credential request failed:', cfRes.status);
           }
         } catch (err) {
@@ -3109,9 +3133,9 @@ export function createApiApp() {
       }
     }
 
-    const turnUrlRaw = (process.env.TURN_URL || '').trim();
-    const turnUsername = (process.env.TURN_USERNAME || '').trim();
-    const turnCredential = (process.env.TURN_CREDENTIAL || '').trim();
+    const turnUrlRaw = cleanEnvVal(process.env.TURN_URL);
+    const turnUsername = cleanEnvVal(process.env.TURN_USERNAME);
+    const turnCredential = cleanEnvVal(process.env.TURN_CREDENTIAL);
     if (turnUrlRaw) {
       const urls = turnUrlRaw
         .split(',')
@@ -3128,17 +3152,18 @@ export function createApiApp() {
     }
 
     const livekitEnabled = Boolean(
-      (process.env.LIVEKIT_URL || '').trim() &&
-        (process.env.LIVEKIT_API_KEY || '').trim() &&
-        (process.env.LIVEKIT_API_SECRET || '').trim()
+      cleanEnvVal(process.env.LIVEKIT_URL) &&
+        cleanEnvVal(process.env.LIVEKIT_API_KEY) &&
+        cleanEnvVal(process.env.LIVEKIT_API_SECRET)
     );
-    res.setHeader('Cache-Control', hasTurn ? 'no-store' : 'public, max-age=300');
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
       iceServers,
       hasTurn: hasTurn || livekitEnabled,
       cloudflareTurnEnabled: Boolean(cfTurnKeyId && cfTurnApiToken),
       livekitEnabled,
+      ...(turnUpstreamStatus ? { turnUpstreamStatus } : {}),
     });
   });
 

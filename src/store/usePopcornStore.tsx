@@ -56,7 +56,15 @@ import type {
   StreamingPlatform,
 } from '../types';
 
-export type ActiveTab = 'feed' | 'explore' | 'create' | 'library' | 'settings' | 'profile' | 'characters';
+export type ActiveTab =
+  | 'feed'
+  | 'explore'
+  | 'create'
+  | 'library'
+  | 'friends'
+  | 'settings'
+  | 'profile'
+  | 'characters';
 export type HomeFilter = 'home' | 'series' | 'animations';
 const ADMIN_EMAIL = 'shallare19@gmail.com';
 
@@ -107,6 +115,33 @@ interface JoinRoomResult {
   hostId?: string;
 }
 
+export interface RoomCodePreview {
+  roomId: string;
+  code: string;
+  title: string;
+  hostId: string;
+  hostUsername?: string;
+  visibility: RoomVisibility;
+  status: 'live' | 'scheduled' | 'ended';
+  capacity: number;
+  category?: string;
+  posterUrl?: string | null;
+  hasInvite?: boolean;
+  alreadyIn?: boolean;
+  canJoinDirectly?: boolean;
+  addedAt: number;
+}
+
+export interface UserSearchResult {
+  uid: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  status: FriendItem['status'];
+  roomTitle?: string;
+  roomCode?: string;
+}
+
 interface PopcornContextValue {
   authReady: boolean;
   authAuthenticated: boolean;
@@ -153,6 +188,8 @@ interface PopcornContextValue {
   incomingFriendRequests: FriendRequestItem[];
   outgoingFriendRequests: FriendRequestItem[];
   roomInvites: RoomInviteItem[];
+  savedCodeRooms: RoomCodePreview[];
+  preselectedFriendUids: string[];
   pendingResumePrefs: ResumePrefs | null;
   savePaymentConfig: (cfg: Omit<PaymentConfig, 'updatedAt'>) => Promise<boolean>;
   submitPaymentRequest: (input: {
@@ -201,10 +238,13 @@ interface PopcornContextValue {
   setPreferredQuality: (q: '1080p' | '720p' | '480p') => void;
   setAutoplayNext: (next: boolean) => void;
   sendFriendRequest: (username: string) => Promise<{ ok: boolean; message: string }>;
+  searchUsersByUsername: (query: string) => Promise<UserSearchResult[]>;
   respondFriendRequest: (requestId: string, accept: boolean) => Promise<void>;
   removeFriend: (friendUid: string) => Promise<void>;
   inviteFriendToRoom: (friendUid: string, roomOverride?: Room) => Promise<{ ok: boolean; message: string }>;
   respondRoomInvite: (inviteId: string, acceptAndJoin: boolean) => Promise<void>;
+  setPreselectedFriendUids: React.Dispatch<React.SetStateAction<string[]>>;
+  openCreateRoomWithFriends: (friendUids: string[]) => void;
   consumeResumePrefs: (roomCode: string) => ResumePrefs | null;
   resumeWatching: (item: ContinueWatchingItem) => Promise<void>;
   openRoom: (code: string) => void;
@@ -216,6 +256,9 @@ interface PopcornContextValue {
   updateProfile: (patch: Partial<Pick<Profile, 'display_name' | 'username' | 'country' | 'avatar_url'>>) => void;
   setPlan: (plan: PlanTier) => void;
   createRoom: (input: CreateRoomInput) => Promise<Room | null>;
+  lookupRoomByCode: (rawInput: string) => Promise<{ ok: boolean; reason?: 'not_found' | 'auth'; preview?: RoomCodePreview }>;
+  saveCodeRoom: (preview: RoomCodePreview) => void;
+  removeSavedCodeRoom: (roomId: string) => void;
   joinRoom: (code: string) => Promise<JoinRoomResult>;
   requestPrivateAccess: (roomId: string, hostId?: string) => Promise<void>;
   respondJoinRequest: (requestId: string, accept: boolean) => Promise<void>;
@@ -477,6 +520,8 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   const [incomingFriendRequests, setIncomingFriendRequests] = useState<FriendRequestItem[]>([]);
   const [outgoingFriendRequests, setOutgoingFriendRequests] = useState<FriendRequestItem[]>([]);
   const [roomInvites, setRoomInvites] = useState<RoomInviteItem[]>([]);
+  const [savedCodeRooms, setSavedCodeRooms] = useState<RoomCodePreview[]>([]);
+  const [preselectedFriendUids, setPreselectedFriendUids] = useState<string[]>([]);
   const [presenceTick, setPresenceTick] = useState(0);
   const [pendingResumePrefs, setPendingResumePrefs] = useState<ResumePrefs | null>(null);
   const [paymentConfig, setPaymentConfig] = useState<PaymentConfig>({
@@ -1240,13 +1285,6 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubMembers();
       unsubRoom();
-      setAdmittedRoomsMap((prev) => {
-        const existing = prev[activeRoomId];
-        if (!existing || existing.visibility === 'private') return prev;
-        const copy = { ...prev };
-        delete copy[activeRoomId];
-        return copy;
-      });
     };
   }, [authReady, uid, activeRoomId]);
 
@@ -1547,6 +1585,110 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     });
   }, [friendshipsList, friendProfilesMap, presenceTick]);
 
+  // Load & refresh saved room-code entries per user (keeps rooms entered by code visible in "Salles en cours")
+  useEffect(() => {
+    if (!authReady || !uid) {
+      setSavedCodeRooms([]);
+      return;
+    }
+    const storageKey = `popcornplay_saved_rooms_${uid}`;
+    let parsed: RoomCodePreview[] = [];
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const arr = JSON.parse(raw) as RoomCodePreview[];
+        if (Array.isArray(arr)) {
+          parsed = arr
+            .filter((r) => r && r.roomId && r.code && r.status !== 'ended')
+            .slice(0, 20);
+        }
+      }
+    } catch {
+      parsed = [];
+    }
+    setSavedCodeRooms(parsed);
+    if (parsed.length === 0) return;
+
+    let cancelled = false;
+    void Promise.all(
+      parsed.map(async (item) => {
+        try {
+          const snap = await getDoc(doc(db, 'roomCodes', item.code.toUpperCase()));
+          if (!snap.exists()) return null;
+          const d = snap.data();
+          if (d.status === 'ended') return null;
+          return {
+            ...item,
+            title: String(d.title ?? item.title),
+            visibility: d.visibility === 'private' ? ('private' as const) : ('public' as const),
+            status: d.status === 'scheduled' ? ('scheduled' as const) : ('live' as const),
+            capacity: typeof d.capacity === 'number' ? d.capacity : item.capacity,
+          };
+        } catch {
+          return item;
+        }
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      const alive = results.filter((x): x is RoomCodePreview => Boolean(x));
+      setSavedCodeRooms(alive);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(alive));
+      } catch {
+        // ignore storage quota errors
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, uid]);
+
+  const saveCodeRoom = useCallback(
+    (preview: RoomCodePreview) => {
+      if (!preview.roomId || !preview.code || preview.status === 'ended') return;
+      setSavedCodeRooms((prev) => {
+        const next = [
+          preview,
+          ...prev.filter(
+            (r) => r.roomId !== preview.roomId && r.code.toUpperCase() !== preview.code.toUpperCase()
+          ),
+        ].slice(0, 20);
+        if (uid) {
+          try {
+            localStorage.setItem(`popcornplay_saved_rooms_${uid}`, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+        }
+        return next;
+      });
+    },
+    [uid]
+  );
+
+  const removeSavedCodeRoom = useCallback(
+    (roomId: string) => {
+      setSavedCodeRooms((prev) => {
+        const next = prev.filter((r) => r.roomId !== roomId);
+        if (uid) {
+          try {
+            localStorage.setItem(`popcornplay_saved_rooms_${uid}`, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+        }
+        return next;
+      });
+    },
+    [uid]
+  );
+
+  const openCreateRoomWithFriends = useCallback((friendUids: string[]) => {
+    setPreselectedFriendUids(Array.from(new Set(friendUids.filter(Boolean))));
+    setActiveTab('create');
+  }, []);
+
   const openRoom = useCallback((code: string) => setActiveRoomCode(code.toUpperCase()), []);
   const exitRoom = useCallback(() => setActiveRoomCode(null), []);
 
@@ -1771,6 +1913,53 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, message: 'Impossible d’envoyer la demande pour le moment.' };
     }
   };
+
+  const searchUsersByUsername = useCallback(
+    async (rawQuery: string): Promise<UserSearchResult[]> => {
+      if (!uid) return [];
+      const clean = rawQuery.trim().replace(/^@+/, '').toLowerCase();
+      if (clean.length < 2) return [];
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'publicProfiles'),
+            where('usernameLower', '>=', clean),
+            where('usernameLower', '<=', `${clean}\uf8ff`),
+            limit(10)
+          )
+        );
+        const now = Date.now();
+        return snap.docs
+          .map((ds) => ds.data())
+          .filter((d) => String(d.uid ?? '') && String(d.uid ?? '') !== uid)
+          .slice(0, 8)
+          .map((d) => {
+            const lastSeen = typeof d.lastSeen === 'number' ? d.lastSeen : 0;
+            const isFresh = Boolean(d.online) && now - lastSeen < 120_000;
+            const roomCode = typeof d.currentRoomCode === 'string' ? d.currentRoomCode : undefined;
+            const roomTitle = typeof d.currentRoomTitle === 'string' ? d.currentRoomTitle : undefined;
+            const status: FriendItem['status'] = !isFresh
+              ? 'offline'
+              : roomCode
+                ? 'in_room'
+                : 'online';
+            return {
+              uid: String(d.uid),
+              username: String(d.username ?? ''),
+              displayName: String(d.displayName ?? d.username ?? 'Utilisateur'),
+              avatarUrl: typeof d.avatarUrl === 'string' ? d.avatarUrl : null,
+              status,
+              roomCode,
+              roomTitle,
+            };
+          });
+      } catch (error) {
+        if (!isAbortError(error)) console.warn('[searchUsersByUsername]', error);
+        return [];
+      }
+    },
+    [uid]
+  );
 
   const respondFriendRequest = async (requestId: string, accept: boolean) => {
     if (!uid) return;
@@ -2444,12 +2633,127 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const extractRoomCode = (rawInput: string): string => {
+    const cleaned = rawInput.trim();
+    const match = cleaned.match(/[?&]room=([A-Za-z0-9-]{4,20})|\/c\/([A-Za-z0-9-]{4,20})/);
+    const extracted = match ? (match[1] || match[2]) : cleaned;
+    return extracted.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  };
+
+  const lookupRoomByCode = async (
+    rawInput: string
+  ): Promise<{ ok: boolean; reason?: 'not_found' | 'auth'; preview?: RoomCodePreview }> => {
+    if (!uid || !profile) return { ok: false, reason: 'auth' };
+    const code = extractRoomCode(rawInput);
+    if (code.length < 4 || code.length > 16) {
+      return { ok: false, reason: 'not_found' };
+    }
+
+    let roomId: string | null = null;
+    let codeMeta: DocumentData | null = null;
+    try {
+      const codeSnap = await getDoc(doc(db, 'roomCodes', code));
+      if (codeSnap.exists()) {
+        codeMeta = codeSnap.data();
+        if (codeMeta.status === 'ended') {
+          return { ok: false, reason: 'not_found' };
+        }
+        roomId = String(codeMeta.roomId);
+      }
+    } catch (error) {
+      if (isAbortError(error)) return { ok: false, reason: 'not_found' };
+      console.warn('[lookupRoomByCode roomCodes]', error);
+    }
+
+    const localFound = roomsRef.current.find(
+      (r) => r.code.toUpperCase() === code && r.status !== 'ended'
+    );
+    if (!roomId) {
+      if (!localFound) return { ok: false, reason: 'not_found' };
+      roomId = localFound.id;
+    }
+
+    let visibility: RoomVisibility =
+      codeMeta?.visibility === 'private' || localFound?.visibility === 'private'
+        ? 'private'
+        : 'public';
+    let title = String(codeMeta?.title ?? localFound?.title ?? `Salle ${code}`);
+    let hostId = String(codeMeta?.hostId ?? localFound?.host_id ?? '');
+    let hostUsername = localFound?.host_username;
+    let capacity =
+      typeof codeMeta?.capacity === 'number'
+        ? codeMeta.capacity
+        : localFound?.capacity ?? 10;
+    let status: RoomCodePreview['status'] =
+      codeMeta?.status === 'scheduled' || localFound?.status === 'scheduled'
+        ? 'scheduled'
+        : 'live';
+    let category = localFound?.category ?? 'Séance';
+    let posterUrl: string | null = localFound?.poster_url ?? null;
+    let hasInvite = false;
+    let alreadyIn = false;
+    let roomReadable = false;
+
+    try {
+      const roomSnap = await getDoc(doc(db, 'rooms', roomId));
+      if (roomSnap.exists()) {
+        const rd = roomSnap.data();
+        if (rd.status === 'ended') return { ok: false, reason: 'not_found' };
+        roomReadable = true;
+        title = String(rd.title ?? title);
+        hostId = String(rd.hostId ?? hostId);
+        hostUsername = typeof rd.hostUsername === 'string' ? rd.hostUsername : hostUsername;
+        visibility = rd.visibility === 'private' ? 'private' : 'public';
+        capacity = typeof rd.capacity === 'number' ? rd.capacity : capacity;
+        status = rd.status === 'scheduled' ? 'scheduled' : 'live';
+        category = typeof rd.category === 'string' ? rd.category : category;
+        posterUrl = typeof rd.posterUrl === 'string' ? rd.posterUrl : posterUrl;
+        setAdmittedRoomsMap((prev) => ({ ...prev, [roomId!]: rd }));
+      } else if (!localFound) {
+        return { ok: false, reason: 'not_found' };
+      }
+    } catch {
+      // Private room without prior admission/invite — still valid code lookup!
+    }
+
+    if (visibility === 'private' && hostId !== uid && !isAdmin) {
+      try {
+        const invSnap = await getDoc(doc(db, 'roomInvites', `${roomId}__${uid}`));
+        hasInvite = invSnap.exists();
+      } catch {
+        hasInvite = false;
+      }
+    }
+
+    if (localFound?.members?.some((m) => m.user_id === uid && m.status === 'seated')) {
+      alreadyIn = true;
+    }
+
+    const canJoinDirectly =
+      visibility === 'public' || hostId === uid || isAdmin || hasInvite || alreadyIn || roomReadable;
+
+    const preview: RoomCodePreview = {
+      roomId,
+      code,
+      title,
+      hostId,
+      hostUsername,
+      visibility,
+      status,
+      capacity,
+      category,
+      posterUrl,
+      hasInvite,
+      alreadyIn,
+      canJoinDirectly,
+      addedAt: Date.now(),
+    };
+    return { ok: true, preview };
+  };
+
   const joinRoom = async (rawInput: string): Promise<JoinRoomResult> => {
     if (!uid || !profile) return { ok: false, reason: 'auth' };
-    const cleaned = rawInput.trim();
-    const match = cleaned.match(/[?&]room=([A-Za-z0-9]{4,16})|\/c\/([A-Za-z0-9]{4,16})/);
-    const extracted = match ? (match[1] || match[2]) : cleaned;
-    const code = extracted.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const code = extractRoomCode(rawInput);
     if (code.length < 4 || code.length > 16) {
       return { ok: false, reason: 'not_found' };
     }
@@ -2472,21 +2776,34 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (!roomId) {
-      const localFound = rooms.find((r) => r.code.toUpperCase() === code && r.status !== 'ended');
+      const localFound = roomsRef.current.find((r) => r.code.toUpperCase() === code && r.status !== 'ended');
       if (!localFound) return { ok: false, reason: 'not_found' };
       roomId = localFound.id;
     }
+
+    const buildFallbackPreview = (visibility: RoomVisibility): RoomCodePreview => ({
+      roomId: roomId!,
+      code,
+      title: String(codeMeta?.title ?? `Salle ${code}`),
+      hostId: String(codeMeta?.hostId ?? ''),
+      visibility,
+      status: codeMeta?.status === 'scheduled' ? 'scheduled' : 'live',
+      capacity: typeof codeMeta?.capacity === 'number' ? codeMeta.capacity : 10,
+      addedAt: Date.now(),
+    });
 
     // 2. Attempt to read /rooms/{roomId}
     let roomData: DocumentData;
     try {
       const roomSnap = await getDoc(doc(db, 'rooms', roomId));
       if (!roomSnap.exists() || roomSnap.data().status === 'ended') {
+        removeSavedCodeRoom(roomId);
         return { ok: false, reason: 'not_found' };
       }
       roomData = roomSnap.data();
     } catch {
       // Permission denied on private room when user is not yet admitted
+      saveCodeRoom(buildFallbackPreview('private'));
       return {
         ok: false,
         reason: 'private',
@@ -2518,6 +2835,19 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
           hasInvite = false;
         }
         if (!hasInvite) {
+          saveCodeRoom({
+            roomId,
+            code,
+            title: String(roomData.title ?? `Salle ${code}`),
+            hostId: String(roomData.hostId ?? ''),
+            hostUsername: typeof roomData.hostUsername === 'string' ? roomData.hostUsername : undefined,
+            visibility: 'private',
+            status: roomData.status === 'scheduled' ? 'scheduled' : 'live',
+            capacity,
+            category: typeof roomData.category === 'string' ? roomData.category : undefined,
+            posterUrl: typeof roomData.posterUrl === 'string' ? roomData.posterUrl : null,
+            addedAt: Date.now(),
+          });
           return { ok: false, reason: 'private', roomId, hostId: String(roomData.hostId) };
         }
       }
@@ -2570,6 +2900,21 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     setAdmittedRoomsMap((prev) => ({ ...prev, [roomId!]: roomData }));
     setMembersByRoom((prev) => ({ ...prev, [roomId!]: existingMembers }));
     const mappedRoom = mapRoomDoc(roomData, existingMembers);
+    saveCodeRoom({
+      roomId: mappedRoom.id,
+      code: mappedRoom.code,
+      title: mappedRoom.title,
+      hostId: mappedRoom.host_id,
+      hostUsername: mappedRoom.host_username,
+      visibility: mappedRoom.visibility,
+      status: mappedRoom.status,
+      capacity: mappedRoom.capacity,
+      category: mappedRoom.category,
+      posterUrl: mappedRoom.poster_url,
+      alreadyIn: true,
+      canJoinDirectly: true,
+      addedAt: Date.now(),
+    });
     openRoom(mappedRoom.code);
     return { ok: true, room: mappedRoom };
   };
@@ -3664,6 +4009,8 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         incomingFriendRequests,
         outgoingFriendRequests,
         roomInvites,
+        savedCodeRooms,
+        preselectedFriendUids,
         pendingResumePrefs,
         savePaymentConfig,
         submitPaymentRequest,
@@ -3687,10 +4034,13 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         setPreferredQuality,
         setAutoplayNext,
         sendFriendRequest,
+        searchUsersByUsername,
         respondFriendRequest,
         removeFriend,
         inviteFriendToRoom,
         respondRoomInvite,
+        setPreselectedFriendUids,
+        openCreateRoomWithFriends,
         consumeResumePrefs,
         resumeWatching,
         openRoom,
@@ -3702,6 +4052,9 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         updateProfile,
         setPlan,
         createRoom,
+        lookupRoomByCode,
+        saveCodeRoom,
+        removeSavedCodeRoom,
         joinRoom,
         requestPrivateAccess,
         respondJoinRequest,

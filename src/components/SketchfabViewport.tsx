@@ -561,7 +561,7 @@ export function SketchfabLiveViewport({
           const needsToken = (err as { needsToken?: boolean })?.needsToken === true;
           const reason = (err as { reason?: string })?.reason;
           const rawMsg = err instanceof Error ? err.message : String(err ?? '');
-          const shortMsg = rawMsg.slice(0, 80);
+          const shortMsg = rawMsg.slice(0, 120);
           if (st === 404) setErrorReason('missing_api');
           else if (reason === 'invalid_token') setErrorReason('invalid_token');
           else if (needsToken || reason === 'missing_token') setErrorReason('needs_token');
@@ -658,7 +658,7 @@ export function SketchfabLiveViewport({
                           : 'Modèle 3D indisponible pour le moment'}
           </p>
           {errorDetail && (
-            <p className="text-[10px] font-mono text-white/50 max-w-full truncate px-2">
+            <p className="text-[10px] font-mono text-white/50 max-w-full break-all leading-tight px-2">
               {errorDetail}
             </p>
           )}

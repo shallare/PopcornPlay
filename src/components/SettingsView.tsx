@@ -15,6 +15,7 @@ import {
   MicOff,
   Moon,
   Play,
+  Projector,
   RotateCcw,
   Send,
   Server,
@@ -761,17 +762,13 @@ export function SettingsView() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {friends.map((friend) => {
               const statusColor =
-                friend.status === 'in_room'
-                  ? 'bg-emerald-400'
-                  : friend.status === 'online'
-                    ? 'bg-sky-400'
-                    : 'bg-white/35';
+                friend.status === 'online' ? 'bg-emerald-400' : 'bg-rose-500';
               const statusLabel =
                 friend.status === 'in_room'
                   ? `En salle · ${friend.roomTitle ?? 'Cinéma'}`
                   : friend.status === 'online'
-                    ? 'Connecté'
-                    : 'Déconnecté';
+                    ? 'En ligne'
+                    : 'Hors ligne';
               return (
                 <div
                   key={friend.id}
@@ -783,12 +780,27 @@ export function SettingsView() {
                       displayName={friend.displayName}
                       size={40}
                     />
-                    <span
-                      className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-[#140B0D] ${statusColor}`}
-                    />
+                    {friend.status === 'in_room' ? (
+                      <span
+                        title={statusLabel}
+                        className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#6C151E] text-[#F5DABF] ring-2 ring-[#140B0D] flex items-center justify-center"
+                      >
+                        <Projector className="w-2.5 h-2.5" />
+                      </span>
+                    ) : (
+                      <span
+                        title={statusLabel}
+                        className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-[#140B0D] ${statusColor}`}
+                      />
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-white truncate">{friend.displayName}</p>
+                    <p className="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                      {friend.status === 'in_room' && (
+                        <Projector className="w-3 h-3 text-[#F5DABF] shrink-0" />
+                      )}
+                      <span className="truncate">{friend.displayName}</span>
+                    </p>
                     <p className="text-[11px] text-white/65 truncate">@{friend.username}</p>
                     <p className="text-[10px] text-[#F5DABF]/85 truncate mt-0.5">{statusLabel}</p>
                   </div>

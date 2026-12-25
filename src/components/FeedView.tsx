@@ -690,6 +690,7 @@ export function FeedView({
     roomsLoading,
     roomsError,
     retryLoadRooms,
+    savedCodeRooms,
     catalog,
     watchlistIds,
     myListItems,
@@ -736,7 +737,48 @@ export function FeedView({
     setSelectedHomeCategory('Tout');
   }, [homeFilter]);
 
-  const liveRoomsAll = useMemo(() => rooms.filter((r) => r.status === 'live'), [rooms]);
+  const savedByCode = useMemo(() => {
+    const map = new Map<string, (typeof savedCodeRooms)[number]>();
+    for (const s of savedCodeRooms) {
+      map.set(s.code.toUpperCase(), s);
+    }
+    return map;
+  }, [savedCodeRooms]);
+
+  const liveRoomsAll = useMemo(() => {
+    const base = rooms.filter((r) => r.status === 'live');
+    const seenIds = new Set(base.map((r) => r.id));
+    const seenCodes = new Set(base.map((r) => r.code.toUpperCase()));
+    const extras: Room[] = [];
+    for (const s of savedCodeRooms) {
+      if (s.status !== 'live') continue;
+      const upperCode = s.code.toUpperCase();
+      if (seenIds.has(s.roomId) || seenCodes.has(upperCode)) continue;
+      const iso = new Date(s.addedAt || Date.now()).toISOString();
+      extras.push({
+        id: s.roomId,
+        code: upperCode,
+        host_id: s.hostId,
+        host_username: s.hostUsername || 'hôte',
+        host_display_name: s.hostUsername || 'Hôte',
+        title: s.title || `Salle ${upperCode}`,
+        category: s.category || 'Salle',
+        season: null,
+        episode: null,
+        visibility: s.visibility,
+        status: 'live',
+        capacity: s.capacity || 2,
+        source_type: 'stream_url',
+        source_url: '',
+        poster_url: s.posterUrl ?? null,
+        playback_state: { status: 'paused', position: 0, duration: 0, updatedAt: s.addedAt || Date.now() },
+        started_at: iso,
+        created_at: iso,
+        members: [],
+      });
+    }
+    return [...extras, ...base];
+  }, [rooms, savedCodeRooms]);
   const liveRooms = useMemo(
     () =>
       liveRoomsAll.filter((r) =>
@@ -944,8 +986,14 @@ export function FeedView({
               )}
               {liveRooms.map((room) => {
                 const seated = room.members.filter((m) => m.status === 'seated');
-                const isPrivate =
-                  !isAdmin && room.visibility === 'private' && room.host_id !== profile?.id;
+                const savedMeta = savedByCode.get(room.code.toUpperCase());
+                const canEnterDirectly =
+                  isAdmin ||
+                  room.visibility === 'public' ||
+                  room.host_id === profile?.id ||
+                  room.members.some((m) => m.user_id === profile?.id) ||
+                  Boolean(savedMeta?.canJoinDirectly || savedMeta?.hasInvite || savedMeta?.alreadyIn);
+                const isPrivate = !canEnterDirectly;
                 const isRequested = requestedRoomIds.includes(room.id);
 
                 return (
@@ -953,7 +1001,7 @@ export function FeedView({
                     key={room.id}
                     onClick={() => {
                       if (isPrivate) {
-                        if (!isRequested) requestPrivateAccess(room.id);
+                        if (!isRequested) requestPrivateAccess(room.id, room.host_id);
                       } else {
                         joinRoom(room.code);
                       }
@@ -964,7 +1012,7 @@ export function FeedView({
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         if (isPrivate) {
-                          if (!isRequested) requestPrivateAccess(room.id);
+                          if (!isRequested) requestPrivateAccess(room.id, room.host_id);
                         } else {
                           joinRoom(room.code);
                         }
@@ -1353,8 +1401,14 @@ export function FeedView({
               <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
                 {liveRooms.map((room) => {
                   const seated = room.members.filter((m) => m.status === 'seated');
-                  const isPrivate =
-                    !isAdmin && room.visibility === 'private' && room.host_id !== profile?.id;
+                  const savedMeta = savedByCode.get(room.code.toUpperCase());
+                  const canEnterDirectly =
+                    isAdmin ||
+                    room.visibility === 'public' ||
+                    room.host_id === profile?.id ||
+                    room.members.some((m) => m.user_id === profile?.id) ||
+                    Boolean(savedMeta?.canJoinDirectly || savedMeta?.hasInvite || savedMeta?.alreadyIn);
+                  const isPrivate = !canEnterDirectly;
                   const isRequested = requestedRoomIds.includes(room.id);
 
                   return (
@@ -1362,7 +1416,7 @@ export function FeedView({
                       key={room.id}
                       onClick={() => {
                         if (isPrivate) {
-                          if (!isRequested) requestPrivateAccess(room.id);
+                          if (!isRequested) requestPrivateAccess(room.id, room.host_id);
                         } else {
                           joinRoom(room.code);
                         }
@@ -1373,7 +1427,7 @@ export function FeedView({
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
                           if (isPrivate) {
-                            if (!isRequested) requestPrivateAccess(room.id);
+                            if (!isRequested) requestPrivateAccess(room.id, room.host_id);
                           } else {
                             joinRoom(room.code);
                           }

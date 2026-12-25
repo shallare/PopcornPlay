@@ -7,6 +7,7 @@ import {
   Loader2,
   Lock,
   Play,
+  Projector,
   Search,
   Server,
   ShieldCheck,
@@ -19,6 +20,7 @@ import { CATEGORIES, hasPlan, planCapacity } from '../i18n';
 import { SAMPLE_STREAMS } from '../data/mockSeed';
 import { auth } from '../lib/firebase';
 import { usePopcorn } from '../store/usePopcornStore';
+import { CharacterAvatar } from './CharacterAvatar';
 import type {
   CatalogItem,
   ResolvedSourceOption,
@@ -59,6 +61,10 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
     preferredSource,
     searchTmdbCatalog,
     resolveWatchSources,
+    friends,
+    preselectedFriendUids,
+    setPreselectedFriendUids,
+    inviteFriendToRoom,
   } = usePopcorn();
 
   const maxSeats = isAdmin ? 50 : planCapacity(effectivePlan);
@@ -104,10 +110,17 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
   const [visibility, setVisibility] = useState<RoomVisibility>(defaultVisibility);
   const [capacity, setCapacity] = useState<number>(Math.max(2, Math.min(10, maxSeats)));
   const [customCode, setCustomCode] = useState('');
+  const [invitedFriendUids, setInvitedFriendUids] = useState<string[]>(() => preselectedFriendUids);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [closingActive, setClosingActive] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (preselectedFriendUids.length === 0) return;
+    setInvitedFriendUids((prev) => Array.from(new Set([...prev, ...preselectedFriendUids])));
+    setPreselectedFriendUids([]);
+  }, [preselectedFriendUids, setPreselectedFriendUids]);
 
   useEffect(() => {
     let active = true;
@@ -442,6 +455,11 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
       });
 
       if (room) {
+        if (invitedFriendUids.length > 0) {
+          await Promise.allSettled(
+            invitedFriendUids.map((fUid) => inviteFriendToRoom(fUid, room))
+          );
+        }
         openRoom(room.code);
       } else {
         setSubmitError(
@@ -1013,6 +1031,62 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
                   placeholder="Ex: CINECLUB"
                   className="w-full px-3.5 py-2 rounded-[12px] bg-black/30 border border-white/20 focus:outline-none focus:border-[#F5DABF] font-mono text-xs text-white uppercase tracking-wider"
                 />
+              </div>
+            )}
+
+            {friends.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between text-xs">
+                  <label className="font-semibold text-white/80 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-[#F5DABF]" />
+                    <span>Inviter des amis</span>
+                  </label>
+                  {invitedFriendUids.length > 0 && (
+                    <span className="text-[11px] font-bold text-[#F5DABF]">
+                      {invitedFriendUids.length} sélectionné{invitedFriendUids.length > 1 ? 's' : ''}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {friends.map((friend) => {
+                    const selected = invitedFriendUids.includes(friend.uid);
+                    return (
+                      <button
+                        key={friend.uid}
+                        type="button"
+                        onClick={() =>
+                          setInvitedFriendUids((prev) =>
+                            prev.includes(friend.uid)
+                              ? prev.filter((id) => id !== friend.uid)
+                              : [...prev, friend.uid]
+                          )
+                        }
+                        className={`inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
+                          selected
+                            ? 'bg-[#6C151E] text-[#F5DABF] ring-1 ring-[#F5DABF]/60'
+                            : 'glass-clear text-white/85 hover:bg-white/15'
+                        }`}
+                      >
+                        <CharacterAvatar
+                          avatarUrl={friend.avatarUrl}
+                          displayName={friend.displayName}
+                          size={20}
+                        />
+                        {friend.status === 'in_room' ? (
+                          <Projector className="w-3 h-3 text-[#F5DABF] shrink-0" />
+                        ) : (
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              friend.status === 'online' ? 'bg-emerald-400' : 'bg-rose-500'
+                            }`}
+                          />
+                        )}
+                        <span className="max-w-[110px] truncate">{friend.displayName}</span>
+                        {selected && <Check className="w-3 h-3 text-[#F5DABF] shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
