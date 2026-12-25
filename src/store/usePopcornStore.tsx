@@ -220,7 +220,7 @@ interface PopcornContextValue {
   requestPrivateAccess: (roomId: string, hostId?: string) => Promise<void>;
   respondJoinRequest: (requestId: string, accept: boolean) => Promise<void>;
   leaveRoom: (roomId: string) => Promise<void>;
-  endRoom: (roomId: string) => Promise<void>;
+  endRoom: (roomId: string) => Promise<{ ok: boolean; error?: string }>;
   deleteRoom: (roomId: string) => Promise<void>;
   clearEndedRooms: () => Promise<void>;
   removeContinueWatchingItem: (id: string) => Promise<void>;
@@ -2658,23 +2658,68 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     exitRoom();
   };
 
-  const endRoom = async (roomId: string) => {
+  const endRoom = async (roomId: string): Promise<{ ok: boolean; error?: string }> => {
     if (!uid) {
       exitRoom();
-      return;
+      return { ok: false, error: 'Vous devez être connecté pour fermer une salle.' };
     }
-    const room = rooms.find((r) => r.id === roomId);
-    if (!room) {
-      exitRoom();
-      return;
-    }
-    const canEnd = room.host_id === uid || isAdmin;
-    if (!canEnd) {
-      await leaveRoom(roomId);
-      return;
+    const localRoom = roomsRef.current.find((r) => r.id === roomId);
+    let roomHostId = localRoom?.host_id ?? '';
+    let roomCode = localRoom?.code ?? '';
+    let roomStatus = localRoom?.status ?? '';
+
+    if (!localRoom) {
+      try {
+        const snap = await getDoc(doc(db, 'rooms', roomId));
+        if (!snap.exists()) {
+          exitRoom();
+          return { ok: true };
+        }
+        const d = snap.data();
+        roomHostId = String(d.hostId ?? '');
+        roomCode = String(d.code ?? '');
+        roomStatus = String(d.status ?? '');
+      } catch (error) {
+        if (isAbortError(error)) return { ok: false, error: 'Opération annulée.' };
+        console.warn('[endRoom getDoc]', roomId, error);
+        return { ok: false, error: 'Impossible de vérifier la salle. Réessayez.' };
+      }
     }
 
-    // Close the room view immediately and mark ended across all local maps
+    const canEnd = roomHostId === uid || isAdmin;
+    if (!canEnd) {
+      return { ok: false, error: 'Seul l’hôte ou un administrateur peut fermer cette salle.' };
+    }
+
+    if (roomStatus !== 'ended') {
+      try {
+        await updateDoc(doc(db, 'rooms', roomId), {
+          status: 'ended',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        if (isAbortError(error)) return { ok: false, error: 'Opération annulée.' };
+        console.error('[endRoom updateDoc]', roomId, error);
+        const msg =
+          error instanceof Error && /permission/i.test(error.message)
+            ? 'Autorisation refusée par la base de données. Reconnectez-vous et réessayez.'
+            : 'Impossible de fermer la salle pour le moment. Vérifiez votre connexion.';
+        return { ok: false, error: msg };
+      }
+    }
+
+    if (roomCode) {
+      try {
+        await updateDoc(doc(db, 'roomCodes', roomCode), {
+          status: 'ended',
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal: roomCodes doc may already be removed or stale
+      }
+    }
+
+    // Mark ended across all local maps so the UI updates immediately without waiting for snapshot
     setHostedRoomsMap((prev) =>
       prev[roomId] ? { ...prev, [roomId]: { ...prev[roomId], status: 'ended' } } : prev
     );
@@ -2687,31 +2732,11 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     setAdmittedRoomsMap((prev) =>
       prev[roomId] ? { ...prev, [roomId]: { ...prev[roomId], status: 'ended' } } : prev
     );
-    exitRoom();
 
-    if (room.status === 'ended') return;
-
-    try {
-      await updateDoc(doc(db, 'rooms', roomId), {
-        status: 'ended',
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      if (!isAbortError(error)) {
-        handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
-      }
+    if (roomCode && activeRoomCode?.toUpperCase() === roomCode.toUpperCase()) {
+      exitRoom();
     }
-
-    if (room.code) {
-      try {
-        await updateDoc(doc(db, 'roomCodes', room.code), {
-          status: 'ended',
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Non-fatal: roomCodes doc may already be removed or stale
-      }
-    }
+    return { ok: true };
   };
 
   const deleteRoom = async (roomId: string) => {

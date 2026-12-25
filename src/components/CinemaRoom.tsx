@@ -746,14 +746,21 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
         setEndingLeft(null);
         void handleNextEpisodeRef.current();
       } else {
-        endRoom(room.id);
+        const isHostOwner = isAdmin || room.host_id === profile?.id;
+        if (isHostOwner) {
+          void endRoom(room.id).then((res) => {
+            if (!res.ok) setToast(res.error || 'Impossible de fermer la salle.');
+          });
+        } else {
+          void leaveRoom(room.id);
+        }
         setEndingLeft(null);
       }
       return;
     }
     const timer = setTimeout(() => setEndingLeft((v) => (v !== null ? v - 1 : null)), 1000);
     return () => clearTimeout(timer);
-  }, [endingLeft, room, endRoom, autoMarathon]);
+  }, [endingLeft, room, endRoom, leaveRoom, autoMarathon, isAdmin, profile?.id]);
 
   // Apply saved viewing preferences when resuming from Continue Watching
   useEffect(() => {
@@ -2273,14 +2280,16 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                     </button>
                   )}
 
-                  {(actualIsHost || isAdmin) && (
+                  {isOwner && (
                     <>
                       <div className="my-1 border-t border-white/10" />
                       <button
                         type="button"
                         onClick={() => {
                           setRoomMenuOpen(false);
-                          void endRoom(room.id);
+                          void endRoom(room.id).then((res) => {
+                            if (!res.ok) setToast(res.error || 'Impossible de fermer la salle.');
+                          });
                         }}
                         className="w-full px-3 py-2.5 rounded-xl hover:bg-rose-500/20 flex items-center gap-2.5 text-left text-rose-300 font-semibold cursor-pointer"
                       >
@@ -2369,7 +2378,11 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                             </>
                           )}
                           <button
-                            onClick={() => endRoom(room.id)}
+                            onClick={() => {
+                              void endRoom(room.id).then((res) => {
+                                if (!res.ok) setToast(res.error || 'Impossible de fermer la salle.');
+                              });
+                            }}
                             className="text-xs font-bold text-white hover:underline cursor-pointer"
                           >
                             {t.cinema.endingNow}

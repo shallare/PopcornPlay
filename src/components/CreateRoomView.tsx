@@ -1041,7 +1041,10 @@ export function CreateRoomView({ prefilledCatalog }: { prefilledCatalog: Catalog
                   onClick={async () => {
                     setClosingActive(true);
                     try {
-                      await endRoom(myActiveRoom.id);
+                      const res = await endRoom(myActiveRoom.id);
+                      if (!res.ok) {
+                        setSubmitError(res.error || 'Impossible de fermer la salle pour le moment.');
+                      }
                     } finally {
                       setClosingActive(false);
                     }

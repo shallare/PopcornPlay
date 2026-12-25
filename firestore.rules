@@ -660,29 +660,38 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(roomId)
-        && isValidRoom(incoming())
-        && (isAdmin() || existing().status != 'ended')
-        && incoming().status in ['live', 'ended', 'scheduled']
-        && incoming().id == existing().id
-        && incoming().code == existing().code
-        && incoming().hostId == existing().hostId
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
-          (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'playbackStatus', 'playbackPosition', 'playbackDuration', 'playbackUpdatedAt', 'updatedAt'
-          ])) ||
-          (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'sourceType', 'sourceProvider', 'sourceUrl', 'playbackStatus', 'playbackUpdatedAt', 'updatedAt'
-          ])) ||
-          (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'season', 'episode', 'sourceType', 'sourceProvider', 'sourceUrl',
-            'playbackStatus', 'playbackPosition', 'playbackDuration', 'playbackUpdatedAt', 'updatedAt'
-          ])) ||
-          (existing().hostId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'capacity', 'title', 'visibility', 'updatedAt'
-          ]))
+          (
+            (existing().hostId == request.auth.uid || isAdmin())
+            && incoming().status == 'ended'
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) || (
+            isValidRoom(incoming())
+            && (isAdmin() || existing().status != 'ended')
+            && incoming().status in ['live', 'ended', 'scheduled']
+            && incoming().id == existing().id
+            && incoming().code == existing().code
+            && incoming().hostId == existing().hostId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              isAdmin() ||
+              (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
+                'playbackStatus', 'playbackPosition', 'playbackDuration', 'playbackUpdatedAt', 'updatedAt'
+              ])) ||
+              (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
+                'sourceType', 'sourceProvider', 'sourceUrl', 'playbackStatus', 'playbackUpdatedAt', 'updatedAt'
+              ])) ||
+              (isRoomHostOrCohost(roomId) && incoming().diff(existing()).affectedKeys().hasOnly([
+                'season', 'episode', 'sourceType', 'sourceProvider', 'sourceUrl',
+                'playbackStatus', 'playbackPosition', 'playbackDuration', 'playbackUpdatedAt', 'updatedAt'
+              ])) ||
+              (existing().hostId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'capacity', 'title', 'visibility', 'updatedAt'
+              ]))
+            )
+          )
         );
       allow delete: if isVerified() && isValidId(roomId) && (existing().hostId == request.auth.uid || isAdmin());
 
@@ -915,14 +924,21 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/rooms/$(incoming().roomId));
       allow update: if isVerified()
         && isValidCode(code)
-        && isValidRoomCodeLookup(incoming())
         && (existing().hostId == request.auth.uid || isAdmin())
-        && incoming().code == existing().code
-        && incoming().roomId == existing().roomId
-        && incoming().hostId == existing().hostId
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'capacity', 'visibility', 'title', 'updatedAt']);
+        && (
+          (
+            incoming().status == 'ended'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) || (
+            isValidRoomCodeLookup(incoming())
+            && incoming().code == existing().code
+            && incoming().roomId == existing().roomId
+            && incoming().hostId == existing().hostId
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'capacity', 'visibility', 'title', 'updatedAt'])
+          )
+        );
       allow delete: if isVerified() && isValidCode(code) && (existing().hostId == request.auth.uid || isAdmin());
     }
 

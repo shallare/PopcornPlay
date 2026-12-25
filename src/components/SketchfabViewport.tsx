@@ -15,6 +15,147 @@ export interface CachedGlbAsset {
 const glbPromiseCache = new Map<string, Promise<CachedGlbAsset>>();
 const MAX_GLB_CACHE_ENTRIES = 8;
 
+/**
+ * Browser-side equivalent of the server GLB compatibility converter:
+ * converts removed `KHR_materials_pbrSpecularGlossiness` into `pbrMetallicRoughness`
+ * so legacy Sketchfab GLBs fetched directly from Sketchfab CDN render in Three.js >= 0.150.
+ */
+function convertSpecGlossGlbArrayBuffer(input: ArrayBuffer): ArrayBuffer {
+  if (input.byteLength < 28) return input;
+  const view = new DataView(input);
+  if (view.getUint32(0, true) !== 0x46546c67 || view.getUint32(4, true) !== 2) {
+    return input;
+  }
+  const jsonChunkLen = view.getUint32(12, true);
+  const jsonChunkType = view.getUint32(16, true);
+  if (jsonChunkType !== 0x4e4f534a || 20 + jsonChunkLen > input.byteLength) {
+    return input;
+  }
+  const rawJsonBytes = new Uint8Array(input, 20, jsonChunkLen);
+  const rawJsonStr = new TextDecoder('utf-8').decode(rawJsonBytes);
+  if (!rawJsonStr.includes('KHR_materials_pbrSpecularGlossiness')) {
+    return input;
+  }
+  try {
+    const json = JSON.parse(rawJsonStr) as {
+      extensionsRequired?: string[];
+      extensionsUsed?: string[];
+      materials?: Array<{
+        pbrMetallicRoughness?: Record<string, unknown>;
+        extensions?: Record<string, unknown>;
+      }>;
+    };
+    if (Array.isArray(json.materials)) {
+      for (const mat of json.materials) {
+        const sg = mat.extensions?.KHR_materials_pbrSpecularGlossiness as
+          | {
+              diffuseFactor?: number[];
+              diffuseTexture?: Record<string, unknown>;
+              glossinessFactor?: number;
+              specularFactor?: number[];
+            }
+          | undefined;
+        if (!sg) continue;
+        const pbr: Record<string, unknown> = mat.pbrMetallicRoughness
+          ? { ...mat.pbrMetallicRoughness }
+          : {};
+        if (Array.isArray(sg.diffuseFactor) && pbr.baseColorFactor === undefined) {
+          pbr.baseColorFactor = sg.diffuseFactor;
+        }
+        if (sg.diffuseTexture && pbr.baseColorTexture === undefined) {
+          pbr.baseColorTexture = sg.diffuseTexture;
+        }
+        if (pbr.metallicFactor === undefined) {
+          const spec = Array.isArray(sg.specularFactor) ? sg.specularFactor : null;
+          const maxSpec = spec ? Math.max(spec[0] ?? 0, spec[1] ?? 0, spec[2] ?? 0) : 0.1;
+          pbr.metallicFactor = maxSpec > 0.45 ? 0.55 : 0.08;
+        }
+        if (pbr.roughnessFactor === undefined) {
+          const gloss = typeof sg.glossinessFactor === 'number' ? sg.glossinessFactor : 0.45;
+          pbr.roughnessFactor = Math.max(0.12, Math.min(0.95, 1 - gloss));
+        }
+        mat.pbrMetallicRoughness = pbr;
+        if (mat.extensions) {
+          delete mat.extensions.KHR_materials_pbrSpecularGlossiness;
+          if (Object.keys(mat.extensions).length === 0) {
+            delete mat.extensions;
+          }
+        }
+      }
+    }
+    if (Array.isArray(json.extensionsRequired)) {
+      json.extensionsRequired = json.extensionsRequired.filter(
+        (e) => e !== 'KHR_materials_pbrSpecularGlossiness'
+      );
+      if (json.extensionsRequired.length === 0) delete json.extensionsRequired;
+    }
+    if (Array.isArray(json.extensionsUsed)) {
+      json.extensionsUsed = json.extensionsUsed.filter(
+        (e) => e !== 'KHR_materials_pbrSpecularGlossiness'
+      );
+      if (json.extensionsUsed.length === 0) delete json.extensionsUsed;
+    }
+
+    const encodedJson = new TextEncoder().encode(JSON.stringify(json));
+    const padLen = (4 - (encodedJson.byteLength % 4)) % 4;
+    const paddedJsonLen = encodedJson.byteLength + padLen;
+    const tail = new Uint8Array(input, 20 + jsonChunkLen);
+    const totalLen = 12 + 8 + paddedJsonLen + tail.byteLength;
+    const out = new Uint8Array(totalLen);
+    const outView = new DataView(out.buffer);
+    outView.setUint32(0, 0x46546c67, true);
+    outView.setUint32(4, 2, true);
+    outView.setUint32(8, totalLen, true);
+    outView.setUint32(12, paddedJsonLen, true);
+    outView.setUint32(16, 0x4e4f534a, true);
+    out.set(encodedJson, 20);
+    for (let i = 0; i < padLen; i++) {
+      out[20 + encodedJson.byteLength + i] = 0x20;
+    }
+    out.set(tail, 20 + paddedJsonLen);
+    return out.buffer;
+  } catch {
+    return input;
+  }
+}
+
+async function fetchValidGlb(
+  targetUrl: string,
+  credentials: RequestCredentials,
+  timeoutMs = 55_000
+): Promise<ArrayBuffer> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(targetUrl, {
+      credentials,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const retryHeader = Number.parseInt(res.headers.get('retry-after') || '0', 10);
+      const err = new Error(`HTTP ${res.status}`) as Error & { status?: number; retryAfter?: number };
+      err.status = res.status;
+      err.retryAfter = Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : 0;
+      throw err;
+    }
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('text/html') || ct.includes('application/json')) {
+      throw new Error(`Unexpected GLB content-type: ${ct}`);
+    }
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength < 28) {
+      throw new Error(`GLB payload too small (${buf.byteLength} bytes)`);
+    }
+    const magic = new DataView(buf).getUint32(0, true);
+    if (magic !== 0x46546c67) {
+      throw new Error('Invalid GLB binary header');
+    }
+    return buf;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
 export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
   const normalizedUid = uid.trim().toLowerCase();
   const existing = glbPromiseCache.get(normalizedUid);
@@ -26,52 +167,43 @@ export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
   }
 
   const promise = (async (): Promise<CachedGlbAsset> => {
-    const url = `/api/sketchfab/model/${encodeURIComponent(normalizedUid)}`;
+    const baseUrl = `/api/sketchfab/model/${encodeURIComponent(normalizedUid)}`;
     let arrayBuffer: ArrayBuffer | null = null;
     let lastErr: unknown = null;
 
     for (let attempt = 0; attempt < 3; attempt++) {
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 55_000);
       try {
-        const res = await fetch(url, {
-          credentials: 'same-origin',
-          signal: controller.signal,
-        });
-        if (res.ok) {
-          const ct = (res.headers.get('content-type') || '').toLowerCase();
-          if (ct.includes('text/html') || ct.includes('application/json')) {
-            throw new Error(`Unexpected GLB content-type: ${ct}`);
-          }
-          const buf = await res.arrayBuffer();
-          if (buf.byteLength < 28) {
-            throw new Error(`GLB payload too small (${buf.byteLength} bytes)`);
-          }
-          const magic = new DataView(buf).getUint32(0, true);
-          if (magic !== 0x46546c67) {
-            throw new Error('Invalid GLB binary header');
-          }
-          arrayBuffer = buf;
-          break;
-        }
-        if (res.status === 429 || res.status === 502 || res.status === 503) {
-          const retryHeader = Number.parseInt(res.headers.get('retry-after') || '0', 10);
-          const delayMs = Math.min(4500, Math.max(900, retryHeader > 0 ? retryHeader * 1000 : 1200 * (attempt + 1)));
-          lastErr = new Error(`HTTP ${res.status}`);
-          if (attempt < 2) {
-            await new Promise((r) => setTimeout(r, delayMs));
-            continue;
-          }
-        }
-        throw new Error(`HTTP ${res.status}`);
+        arrayBuffer = await fetchValidGlb(baseUrl, 'same-origin');
+        break;
       } catch (err) {
         lastErr = err;
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
-          continue;
+        const status = (err as { status?: number })?.status;
+        const retryAfter = (err as { retryAfter?: number })?.retryAfter || 0;
+
+        // If the server hit a payload/proxy limit (e.g. Vercel 4.5MB cap), fetch via signed CDN URL
+        if (status === 413 || status === 502 || status === 504 || attempt === 1) {
+          try {
+            const urlRes = await fetch(`${baseUrl}?mode=url`, {
+              credentials: 'same-origin',
+              signal: AbortSignal.timeout(15_000),
+            });
+            if (urlRes.ok) {
+              const urlJson = (await urlRes.json()) as { ok?: boolean; url?: string };
+              if (urlJson.ok && typeof urlJson.url === 'string' && urlJson.url.startsWith('https://')) {
+                arrayBuffer = await fetchValidGlb(urlJson.url, 'omit', 60_000);
+                break;
+              }
+            }
+          } catch (fallbackErr) {
+            lastErr = fallbackErr;
+          }
         }
-      } finally {
-        window.clearTimeout(timeoutId);
+
+        if (status === 404 || status === 400) break;
+        if (attempt < 2) {
+          const delayMs = Math.min(4500, Math.max(900, retryAfter > 0 ? retryAfter * 1000 : 1200 * (attempt + 1)));
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
       }
     }
 
@@ -79,10 +211,11 @@ export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
       throw lastErr || new Error('GLB download failed');
     }
 
+    const compatibleBuffer = convertSpecGlossGlbArrayBuffer(arrayBuffer);
     const loader = new GLTFLoader();
     return await new Promise<CachedGlbAsset>((resolve, reject) => {
       loader.parse(
-        arrayBuffer,
+        compatibleBuffer,
         '',
         (gltf) => {
           resolve({

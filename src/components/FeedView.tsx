@@ -711,6 +711,21 @@ export function FeedView({
     setSelectedPlatform,
   } = usePopcorn();
   const [listSharedFeedback, setListSharedFeedback] = useState(false);
+  const [closingRoomId, setClosingRoomId] = useState<string | null>(null);
+  const [closeRoomError, setCloseRoomError] = useState<string | null>(null);
+
+  const handleCloseRoom = async (roomId: string) => {
+    setCloseRoomError(null);
+    setClosingRoomId(roomId);
+    try {
+      const res = await endRoom(roomId);
+      if (!res.ok) {
+        setCloseRoomError(res.error || 'Impossible de fermer la salle.');
+      }
+    } finally {
+      setClosingRoomId((cur) => (cur === roomId ? null : cur));
+    }
+  };
 
   const [heroIdx, setHeroIdx] = useState(0);
   const [selectedTitle, setSelectedTitle] = useState<CatalogItem | null>(null);
@@ -921,7 +936,13 @@ export function FeedView({
             ) : liveRooms.length === 0 ? (
               <p className="text-xs text-white/65 py-3 text-center w-full">{t.explore.noRooms}</p>
             ) : (
-              liveRooms.map((room) => {
+              <>
+              {closeRoomError && (
+                <div className="mb-2 rounded-xl bg-[#E0745E]/18 border border-[#E0745E]/45 px-2.5 py-1.5 text-[11px] text-[#FCD5CE]">
+                  {closeRoomError}
+                </div>
+              )}
+              {liveRooms.map((room) => {
                 const seated = room.members.filter((m) => m.status === 'seated');
                 const isPrivate =
                   !isAdmin && room.visibility === 'private' && room.host_id !== profile?.id;
@@ -976,18 +997,23 @@ export function FeedView({
                           {room.visibility === 'private' && <Lock className="w-2.5 h-2.5" />}
                           {seated.length}/{room.capacity}
                         </span>
-                        {isAdmin && (
+                        {(isAdmin || room.host_id === profile?.id) && (
                           <button
                             type="button"
+                            disabled={closingRoomId === room.id}
                             onClick={(e) => {
                               e.stopPropagation();
-                              void endRoom(room.id);
+                              void handleCloseRoom(room.id);
                             }}
-                            title="Fermer la salle (Admin)"
+                            title={isAdmin && room.host_id !== profile?.id ? 'Fermer la salle (Admin)' : 'Fermer la salle'}
                             aria-label="Fermer la salle"
-                            className="w-5 h-5 rounded-full bg-black/80 hover:bg-[#E0745E] text-white flex items-center justify-center transition-colors cursor-pointer"
+                            className="w-5 h-5 rounded-full bg-black/80 hover:bg-[#E0745E] text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
                           >
-                            <Power className="w-2.5 h-2.5" />
+                            {closingRoomId === room.id ? (
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                            ) : (
+                              <Power className="w-2.5 h-2.5" />
+                            )}
                           </button>
                         )}
                       </div>
@@ -1037,7 +1063,8 @@ export function FeedView({
                     </div>
                   </div>
                 );
-              })
+              })}
+              </>
             )}
           </div>
         </section>
@@ -1318,6 +1345,11 @@ export function FeedView({
                   <span>{roomFilterLabel}</span>
                 </button>
               </div>
+              {closeRoomError && (
+                <div className="mb-2 rounded-xl bg-[#E0745E]/18 border border-[#E0745E]/45 px-2.5 py-1.5 text-[11px] text-[#FCD5CE]">
+                  {closeRoomError}
+                </div>
+              )}
               <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
                 {liveRooms.map((room) => {
                   const seated = room.members.filter((m) => m.status === 'seated');
@@ -1374,18 +1406,23 @@ export function FeedView({
                             {room.visibility === 'private' && <Lock className="w-2.5 h-2.5" />}
                             {seated.length}/{room.capacity}
                           </span>
-                          {isAdmin && (
+                          {(isAdmin || room.host_id === profile?.id) && (
                             <button
                               type="button"
+                              disabled={closingRoomId === room.id}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void endRoom(room.id);
+                                void handleCloseRoom(room.id);
                               }}
-                              title="Fermer la salle (Admin)"
+                              title={isAdmin && room.host_id !== profile?.id ? 'Fermer la salle (Admin)' : 'Fermer la salle'}
                               aria-label="Fermer la salle"
-                              className="w-5 h-5 rounded-full bg-black/80 hover:bg-[#E0745E] text-white flex items-center justify-center cursor-pointer"
+                              className="w-5 h-5 rounded-full bg-black/80 hover:bg-[#E0745E] text-white flex items-center justify-center cursor-pointer disabled:opacity-60"
                             >
-                              <Power className="w-2.5 h-2.5" />
+                              {closingRoomId === room.id ? (
+                                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                              ) : (
+                                <Power className="w-2.5 h-2.5" />
+                              )}
                             </button>
                           )}
                         </div>

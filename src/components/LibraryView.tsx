@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bell, Bookmark, Calendar, Check, Cloud, Eraser, Film, FolderOpen, Play, Plus, Power, Share2, Trash2, Users } from 'lucide-react';
+import { Bell, Bookmark, Calendar, Check, Cloud, Eraser, Film, FolderOpen, Loader2, Play, Plus, Power, Share2, Trash2, Users } from 'lucide-react';
 import { planStorageQuotaBytes } from '../i18n';
 import { usePopcorn } from '../store/usePopcornStore';
 import type { CatalogItem } from '../types';
@@ -40,6 +40,8 @@ export function LibraryView({
     buildShareListUrl,
   } = usePopcorn();
   const [filter, setFilter] = useState<'all' | 'live' | 'ended'>('all');
+  const [closingRoomId, setClosingRoomId] = useState<string | null>(null);
+  const [roomActionError, setRoomActionError] = useState<string | null>(null);
   const [copiedList, setCopiedList] = useState(false);
   const [premOpen, setPremOpen] = useState(false);
   const [premTitle, setPremTitle] = useState('');
@@ -471,6 +473,12 @@ export function LibraryView({
           </div>
         </div>
 
+        {roomActionError && (
+          <div className="rounded-2xl bg-[#E0745E]/18 border border-[#E0745E]/45 px-3.5 py-2.5 text-xs text-[#FCD5CE]">
+            {roomActionError}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {shownRooms.length === 0 ? (
             <div className="md:col-span-2 liquid-glass-card rounded-[18px] p-8 text-center text-sm text-white/70">
@@ -525,12 +533,28 @@ export function LibraryView({
                     )}
                     {live && (isAdmin || r.host_id === profile?.id) && (
                       <button
-                        onClick={() => endRoom(r.id)}
-                        className="w-8 h-8 rounded-full hover:bg-[#E0745E]/20 text-[#F5DABF] hover:text-[#E0745E] flex items-center justify-center cursor-pointer shrink-0"
+                        disabled={closingRoomId === r.id}
+                        onClick={async () => {
+                          setRoomActionError(null);
+                          setClosingRoomId(r.id);
+                          try {
+                            const res = await endRoom(r.id);
+                            if (!res.ok) {
+                              setRoomActionError(res.error || 'Impossible de fermer la salle.');
+                            }
+                          } finally {
+                            setClosingRoomId((cur) => (cur === r.id ? null : cur));
+                          }
+                        }}
+                        className="w-8 h-8 rounded-full hover:bg-[#E0745E]/20 text-[#F5DABF] hover:text-[#E0745E] flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-60"
                         title="Fermer la salle"
                         aria-label="Fermer la salle"
                       >
-                        <Power className="w-4 h-4" />
+                        {closingRoomId === r.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Power className="w-4 h-4" />
+                        )}
                       </button>
                     )}
                     {(isAdmin || r.host_id === profile?.id) && (

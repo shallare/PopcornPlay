@@ -2282,7 +2282,14 @@ export function createApiApp() {
       return;
     }
 
-    ensureSfCacheDir();
+    const mode = String(req.query.mode || '').toLowerCase();
+    const isVercel = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+    const wantsUrlJson = mode === 'url';
+    const wantsRedirect = mode === 'redirect' || (isVercel && mode !== 'proxy' && !wantsUrlJson);
+
+    if (!wantsUrlJson && !wantsRedirect) {
+      ensureSfCacheDir();
+    }
     const cachedFile = path.join(sfCacheDir, `${uid}.glb`);
     const serveCachedFile = (filePath: string) => {
       ensureNormalizedGlbFile(filePath);
@@ -2300,17 +2307,19 @@ export function createApiApp() {
     };
 
     try {
-      if (fs.existsSync(cachedFile) && fs.statSync(cachedFile).size > 1024) {
-        serveCachedFile(cachedFile);
-        return;
-      }
-
-      const existing = sfInflightDownloads.get(uid);
-      if (existing) {
-        const donePath = await existing;
-        if (donePath && fs.existsSync(donePath)) {
-          serveCachedFile(donePath);
+      if (!wantsUrlJson && !wantsRedirect) {
+        if (fs.existsSync(cachedFile) && fs.statSync(cachedFile).size > 1024) {
+          serveCachedFile(cachedFile);
           return;
+        }
+
+        const existing = sfInflightDownloads.get(uid);
+        if (existing) {
+          const donePath = await existing;
+          if (donePath && fs.existsSync(donePath)) {
+            serveCachedFile(donePath);
+            return;
+          }
         }
       }
 
@@ -2372,6 +2381,18 @@ export function createApiApp() {
         }
         glbUrl = validated.toString();
         cache.set(cacheKey, { expiresAt: Date.now() + 240_000, data: glbUrl });
+      }
+
+      if (wantsUrlJson) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, url: glbUrl });
+        return;
+      }
+
+      if (wantsRedirect) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.redirect(302, glbUrl);
+        return;
       }
 
       const upstream = await fetch(glbUrl, { signal: AbortSignal.timeout(45000) });
