@@ -133,9 +133,34 @@ async function fetchValidGlb(
     });
     if (!res.ok) {
       const retryHeader = Number.parseInt(res.headers.get('retry-after') || '0', 10);
-      const err = new Error(`HTTP ${res.status}`) as Error & { status?: number; retryAfter?: number };
+      let serverError = '';
+      let needsToken = false;
+      let reason = '';
+      const errCt = (res.headers.get('content-type') || '').toLowerCase();
+      if (errCt.includes('application/json')) {
+        try {
+          const payload = (await res.json()) as {
+            error?: string;
+            needsToken?: boolean;
+            reason?: string;
+          };
+          if (typeof payload.error === 'string') serverError = payload.error.trim();
+          if (payload.needsToken === true) needsToken = true;
+          if (typeof payload.reason === 'string') reason = payload.reason;
+        } catch {
+          // ignore malformed error body
+        }
+      }
+      const err = new Error(serverError ? `HTTP ${res.status} · ${serverError}` : `HTTP ${res.status}`) as Error & {
+        status?: number;
+        retryAfter?: number;
+        needsToken?: boolean;
+        reason?: string;
+      };
       err.status = res.status;
       err.retryAfter = Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : 0;
+      err.needsToken = needsToken;
+      err.reason = reason;
       throw err;
     }
     if (res.redirected && res.url.includes('__cookie_check')) {
@@ -184,6 +209,9 @@ export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
         lastErr = err;
         const status = (err as { status?: number })?.status;
         const retryAfter = (err as { retryAfter?: number })?.retryAfter || 0;
+        const needsToken = (err as { needsToken?: boolean })?.needsToken === true;
+
+        if (needsToken || status === 404 || status === 400) break;
 
         // If the server hit a payload/proxy limit (e.g. Vercel 4.5MB cap), fetch via signed CDN URL
         if (status === 413 || status === 502 || status === 504 || attempt === 1) {
@@ -204,7 +232,6 @@ export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
           }
         }
 
-        if (status === 404 || status === 400) break;
         if (attempt < 2) {
           const delayMs = Math.min(4500, Math.max(900, retryAfter > 0 ? retryAfter * 1000 : 1200 * (attempt + 1)));
           await new Promise((r) => setTimeout(r, delayMs));
@@ -285,7 +312,9 @@ export function SketchfabLiveViewport({
   const activeIdxRef = useRef(0);
 
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [errorReason, setErrorReason] = useState<'missing_api' | 'needs_token' | 'session' | 'webgl' | 'generic'>('generic');
+  const [errorReason, setErrorReason] = useState<
+    'missing_api' | 'needs_token' | 'invalid_token' | 'server_busy' | 'rate_limit' | 'session' | 'webgl' | 'generic'
+  >('generic');
   const [errorDetail, setErrorDetail] = useState<string>('');
   const [animNames, setAnimNames] = useState<string[]>([]);
   const [animIndex, setAnimIndex] = useState(0);
@@ -529,10 +558,15 @@ export function SketchfabLiveViewport({
         console.warn('[3D] Viewport render failed for', uid, err);
         if (!disposed) {
           const st = (err as { status?: number })?.status;
+          const needsToken = (err as { needsToken?: boolean })?.needsToken === true;
+          const reason = (err as { reason?: string })?.reason;
           const rawMsg = err instanceof Error ? err.message : String(err ?? '');
           const shortMsg = rawMsg.slice(0, 80);
           if (st === 404) setErrorReason('missing_api');
-          else if (st === 503) setErrorReason('needs_token');
+          else if (reason === 'invalid_token') setErrorReason('invalid_token');
+          else if (needsToken || reason === 'missing_token') setErrorReason('needs_token');
+          else if (st === 429) setErrorReason('rate_limit');
+          else if (st === 503 || st === 502 || st === 504) setErrorReason('server_busy');
           else if (st === 401 || /cookie check/i.test(rawMsg)) setErrorReason('session');
           else setErrorReason('generic');
           setErrorDetail(shortMsg);
@@ -609,13 +643,19 @@ export function SketchfabLiveViewport({
           <p className="text-[11px] font-medium text-white/80">
             {errorReason === 'missing_api'
               ? 'Serveur 3D introuvable sur ce lien (404)'
-              : errorReason === 'needs_token'
-                ? 'Clé Sketchfab manquante côté serveur'
-                : errorReason === 'session'
-                  ? 'Session à actualiser — rechargez la page'
-                  : errorReason === 'webgl'
-                    ? 'Rendu WebGL indisponible sur ce navigateur'
-                    : 'Modèle 3D indisponible pour le moment'}
+              : errorReason === 'invalid_token'
+                ? 'Clé Sketchfab invalide ou expirée'
+                : errorReason === 'needs_token'
+                  ? 'Clé Sketchfab manquante côté serveur'
+                  : errorReason === 'rate_limit'
+                    ? 'Trop de requêtes Sketchfab — patientez un instant'
+                    : errorReason === 'server_busy'
+                      ? 'Serveur 3D momentanément indisponible'
+                      : errorReason === 'session'
+                        ? 'Session à actualiser — rechargez la page'
+                        : errorReason === 'webgl'
+                          ? 'Rendu WebGL indisponible sur ce navigateur'
+                          : 'Modèle 3D indisponible pour le moment'}
           </p>
           {errorDetail && (
             <p className="text-[10px] font-mono text-white/50 max-w-full truncate px-2">

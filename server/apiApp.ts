@@ -2266,15 +2266,30 @@ export function createApiApp() {
     }
   };
 
+  const getSketchfabToken = (): string => {
+    const raw = process.env.SKETCHFAB_API_TOKEN || '';
+    return raw
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim()
+      .replace(/^["']+|["']+$/g, '')
+      .replace(/^Token\s+/i, '')
+      .trim();
+  };
+
   app.get('/api/sketchfab/status', (_req, res) => {
-    const configured = Boolean(process.env.SKETCHFAB_API_TOKEN?.trim());
+    const configured = Boolean(getSketchfabToken());
     res.json({ configured });
   });
 
   app.get('/api/sketchfab/model/:uid', async (req, res) => {
-    const token = process.env.SKETCHFAB_API_TOKEN?.trim();
+    const token = getSketchfabToken();
     if (!token) {
-      res.status(503).json({ ok: false, needsToken: true, error: 'SKETCHFAB_API_TOKEN not configured' });
+      res.status(503).json({
+        ok: false,
+        needsToken: true,
+        reason: 'missing_token',
+        error: 'SKETCHFAB_API_TOKEN not configured',
+      });
       return;
     }
     const uid = String(req.params.uid || '').trim().toLowerCase();
@@ -2365,6 +2380,7 @@ export function createApiApp() {
           res.status(status === 401 ? 503 : status).json({
             ok: false,
             needsToken: status === 401,
+            reason: status === 401 ? 'invalid_token' : undefined,
             error: `Sketchfab download API returned ${status}`,
           });
           return;
