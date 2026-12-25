@@ -27,6 +27,7 @@ import {
   buildR2PlaybackUrl,
   buildR2VideoKey,
   getR2Config,
+  getR2Diagnostics,
   isValidR2VideoKey,
   presignR2Url,
   resolveAllowedVideoFormat,
@@ -3230,12 +3231,16 @@ export function createApiApp() {
 
   app.get('/api/r2/status', (_req, res) => {
     const cfg = getR2Config();
+    const diagnostics = getR2Diagnostics();
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
       configured: Boolean(cfg),
       hasPublicUrl: Boolean(cfg?.publicUrl),
       maxUploadBytes: R2_MAX_UPLOAD_BYTES,
+      missing: diagnostics.missing,
+      invalid: diagnostics.invalid,
+      publicUrlValid: diagnostics.publicUrlValid,
     });
   });
 

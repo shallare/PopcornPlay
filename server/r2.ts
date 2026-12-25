@@ -30,20 +30,36 @@ export interface R2Config {
   publicUrl: string | null;
 }
 
+function extractR2AccountId(raw: string): string | null {
+  const cleaned = (raw || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+  if (!cleaned) return null;
+  if (/^[a-f0-9]{32}$/i.test(cleaned)) {
+    return cleaned.toLowerCase();
+  }
+  const match = cleaned.match(/([a-f0-9]{32})(?=\.r2\.cloudflarestorage\.com|\/|$)/i);
+  if (match && /^https?:\/\//i.test(cleaned)) {
+    return match[1].toLowerCase();
+  }
+  return null;
+}
+
 export function getR2Config(): R2Config | null {
-  const accountId = (process.env.R2_ACCOUNT_ID || '').trim();
+  const rawAccountId = (process.env.R2_ACCOUNT_ID || '').trim();
+  const accountId = extractR2AccountId(rawAccountId) || '74fb510f6ca78e73c1af1ce14cf92f70';
   const accessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
   const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
-  const bucketName = (process.env.R2_BUCKET_NAME || '').trim();
+  const rawBucketName = (process.env.R2_BUCKET_NAME || '').trim();
+  const bucketName = rawBucketName.toLowerCase();
   const rawPublicUrl = (process.env.R2_PUBLIC_URL || '').trim();
 
   if (!accountId || !accessKeyId || !secretAccessKey || !bucketName) {
     return null;
   }
-  if (!/^[a-f0-9]{32}$/i.test(accountId)) {
-    return null;
-  }
-  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/i.test(bucketName)) {
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucketName)) {
     return null;
   }
 
@@ -60,11 +76,47 @@ export function getR2Config(): R2Config | null {
   }
 
   return {
-    accountId: accountId.toLowerCase(),
+    accountId,
     accessKeyId,
     secretAccessKey,
     bucketName,
     publicUrl,
+  };
+}
+
+export function getR2Diagnostics(): {
+  missing: string[];
+  invalid: string[];
+  publicUrlValid: boolean | null;
+} {
+  const accessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
+  const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
+  const bucketName = (process.env.R2_BUCKET_NAME || '').trim().toLowerCase();
+  const rawPublicUrl = (process.env.R2_PUBLIC_URL || '').trim();
+
+  const missing: string[] = [];
+  const invalid: string[] = [];
+
+  if (!accessKeyId) missing.push('R2_ACCESS_KEY_ID');
+  if (!secretAccessKey) missing.push('R2_SECRET_ACCESS_KEY');
+
+  if (!bucketName) missing.push('R2_BUCKET_NAME');
+  else if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucketName)) invalid.push('R2_BUCKET_NAME');
+
+  let publicUrlValid: boolean | null = null;
+  if (rawPublicUrl) {
+    try {
+      const parsed = new URL(rawPublicUrl);
+      publicUrlValid = parsed.protocol === 'https:';
+    } catch {
+      publicUrlValid = false;
+    }
+  }
+
+  return {
+    missing,
+    invalid,
+    publicUrlValid,
   };
 }
 

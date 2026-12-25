@@ -169,7 +169,11 @@ async function startServer() {
     const raw = JSON.stringify(payload);
     for (const peer of channel.peers) {
       if (peer.ws !== excludeWs && peer.ws.readyState === WebSocket.OPEN) {
-        peer.ws.send(raw);
+        try {
+          peer.ws.send(raw);
+        } catch {
+          // Ignore send failure on closing socket
+        }
       }
     }
   };
@@ -197,6 +201,10 @@ async function startServer() {
       roomCode: null,
       peer: null,
     };
+
+    ws.on('error', () => {
+      leaveCurrentRoom(peerRef);
+    });
 
     ws.on('pong', () => {
       if (peerRef.peer) peerRef.peer.alive = true;
