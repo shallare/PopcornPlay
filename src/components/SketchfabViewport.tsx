@@ -138,6 +138,11 @@ async function fetchValidGlb(
       err.retryAfter = Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : 0;
       throw err;
     }
+    if (res.redirected && res.url.includes('__cookie_check')) {
+      const err = new Error('Session cookie check required') as Error & { status?: number };
+      err.status = 401;
+      throw err;
+    }
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     if (ct.includes('text/html') || ct.includes('application/json')) {
       throw new Error(`Unexpected GLB content-type: ${ct}`);
@@ -173,7 +178,7 @@ export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
 
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        arrayBuffer = await fetchValidGlb(baseUrl, 'same-origin');
+        arrayBuffer = await fetchValidGlb(baseUrl, 'include');
         break;
       } catch (err) {
         lastErr = err;
@@ -184,7 +189,7 @@ export function loadGlbAsset(uid: string): Promise<CachedGlbAsset> {
         if (status === 413 || status === 502 || status === 504 || attempt === 1) {
           try {
             const urlRes = await fetch(`${baseUrl}?mode=url`, {
-              credentials: 'same-origin',
+              credentials: 'include',
               signal: AbortSignal.timeout(15_000),
             });
             if (urlRes.ok) {
@@ -280,7 +285,8 @@ export function SketchfabLiveViewport({
   const activeIdxRef = useRef(0);
 
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [errorReason, setErrorReason] = useState<'missing_api' | 'needs_token' | 'webgl' | 'generic'>('generic');
+  const [errorReason, setErrorReason] = useState<'missing_api' | 'needs_token' | 'session' | 'webgl' | 'generic'>('generic');
+  const [errorDetail, setErrorDetail] = useState<string>('');
   const [animNames, setAnimNames] = useState<string[]>([]);
   const [animIndex, setAnimIndex] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -312,6 +318,7 @@ export function SketchfabLiveViewport({
     activeIdxRef.current = 0;
     setAnimNames([]);
     setAnimIndex(0);
+    setErrorDetail('');
     setStatus('loading');
 
     let renderer: THREE.WebGLRenderer;
@@ -522,9 +529,13 @@ export function SketchfabLiveViewport({
         console.warn('[3D] Viewport render failed for', uid, err);
         if (!disposed) {
           const st = (err as { status?: number })?.status;
+          const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+          const shortMsg = rawMsg.slice(0, 80);
           if (st === 404) setErrorReason('missing_api');
           else if (st === 503) setErrorReason('needs_token');
+          else if (st === 401 || /cookie check/i.test(rawMsg)) setErrorReason('session');
           else setErrorReason('generic');
+          setErrorDetail(shortMsg);
           setStatus('error');
         }
       });
@@ -594,16 +605,23 @@ export function SketchfabLiveViewport({
       )}
 
       {status === 'error' && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 p-3 text-center">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-3 text-center">
           <p className="text-[11px] font-medium text-white/80">
             {errorReason === 'missing_api'
               ? 'Serveur 3D introuvable sur ce lien (404)'
               : errorReason === 'needs_token'
                 ? 'Clé Sketchfab manquante côté serveur'
-                : errorReason === 'webgl'
-                  ? 'Rendu WebGL indisponible sur ce navigateur'
-                  : 'Modèle 3D indisponible pour le moment'}
+                : errorReason === 'session'
+                  ? 'Session à actualiser — rechargez la page'
+                  : errorReason === 'webgl'
+                    ? 'Rendu WebGL indisponible sur ce navigateur'
+                    : 'Modèle 3D indisponible pour le moment'}
           </p>
+          {errorDetail && (
+            <p className="text-[10px] font-mono text-white/50 max-w-full truncate px-2">
+              {errorDetail}
+            </p>
+          )}
           <button
             type="button"
             onClick={(e) => {
