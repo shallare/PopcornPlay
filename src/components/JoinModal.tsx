@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
-  Globe,
   KeyRound,
   Loader2,
   Lock,
@@ -25,20 +24,19 @@ export function JoinModal({ open, onClose }: { open: boolean; onClose: () => voi
   } = usePopcorn();
   const [input, setInput] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<RoomCodePreview | null>(null);
-  const [privateMeta, setPrivateMeta] = useState<{ roomId: string; hostId?: string } | null>(null);
+  const [privatePreview, setPrivatePreview] = useState<RoomCodePreview | null>(null);
   const [requestSent, setRequestSent] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [joining, setJoining] = useState(false);
+  const [requesting, setRequesting] = useState(false);
 
   if (!open) return null;
 
   const resetAndClose = () => {
     setInput('');
     setError(null);
-    setPreview(null);
-    setPrivateMeta(null);
+    setPrivatePreview(null);
     setRequestSent(false);
+    setRequesting(false);
     onClose();
   };
 
@@ -47,60 +45,65 @@ export function JoinModal({ open, onClose }: { open: boolean; onClose: () => voi
     if (!input.trim() || checking) return;
     setChecking(true);
     setError(null);
-    setPrivateMeta(null);
+    setPrivatePreview(null);
     setRequestSent(false);
 
     try {
       const res = await lookupRoomByCode(input);
-      if (res.ok && res.preview) {
-        setPreview(res.preview);
+      if (!res.ok || !res.preview) {
+        setError(t.feed.joinModalNotFound);
         return;
       }
-      setError(t.feed.joinModalNotFound);
+
+      const preview = res.preview;
+      saveCodeRoom(preview);
+
+      // Public rooms (and private rooms where user is already host/admin/invited) join directly
+      if (preview.visibility === 'public' || preview.canJoinDirectly) {
+        const joinRes = await joinRoom(preview.code);
+        if (joinRes.ok) {
+          resetAndClose();
+          return;
+        }
+        if (joinRes.reason === 'private') {
+          setPrivatePreview({ ...preview, canJoinDirectly: false });
+          return;
+        }
+        if (joinRes.reason === 'full') {
+          setError('Cette salle affiche complet.');
+          return;
+        }
+        setError("T'arrive trop tard, salle fermée");
+        return;
+      }
+
+      // Uninvited private room: show request-access screen
+      setPrivatePreview(preview);
     } finally {
       setChecking(false);
     }
   };
 
-  const handleConfirmYes = async () => {
-    if (!preview || joining) return;
-    setJoining(true);
-    setError(null);
-    saveCodeRoom(preview);
+  const handleRequestAccess = async () => {
+    if (!privatePreview || requesting || requestSent) return;
+    setRequesting(true);
     try {
-      const res = await joinRoom(preview.code);
-      if (res.ok) {
-        resetAndClose();
-        return;
-      }
-      if (res.reason === 'private') {
-        setError('Salle privée : demandez l’accès à l’hôte. Elle est ajoutée à vos « Salles en cours ».');
-        setPrivateMeta({ roomId: res.roomId ?? preview.roomId, hostId: res.hostId ?? preview.hostId });
-      } else if (res.reason === 'full') {
-        setError('Cette salle affiche complet.');
-      } else {
-        setError(t.feed.joinModalNotFound);
-      }
+      saveCodeRoom(privatePreview);
+      await requestPrivateAccess(privatePreview.roomId, privatePreview.hostId);
+      setRequestSent(true);
     } finally {
-      setJoining(false);
+      setRequesting(false);
     }
   };
 
-  const handleConfirmNo = () => {
-    if (preview) {
-      saveCodeRoom(preview);
+  const handleGoHome = () => {
+    if (privatePreview) {
+      saveCodeRoom(privatePreview);
     }
     setHomeFilter('home');
     setSelectedPlatform('ALL');
     setActiveTab('feed');
     resetAndClose();
-  };
-
-  const handleRequestAccess = async () => {
-    if (!privateMeta) return;
-    if (preview) saveCodeRoom(preview);
-    await requestPrivateAccess(privateMeta.roomId, privateMeta.hostId);
-    setRequestSent(true);
   };
 
   return (
@@ -115,10 +118,10 @@ export function JoinModal({ open, onClose }: { open: boolean; onClose: () => voi
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-[#6C151E]/60 text-white flex items-center justify-center">
-              <KeyRound className="w-4.5 h-4.5" />
+              {privatePreview ? <Lock className="w-4.5 h-4.5" /> : <KeyRound className="w-4.5 h-4.5" />}
             </div>
             <h3 className="font-display text-lg font-bold">
-              {preview ? 'Rejoindre cette salle ?' : t.feed.joinModalTitle}
+              {privatePreview ? 'Salle privée' : t.feed.joinModalTitle}
             </h3>
           </div>
           <button
@@ -130,7 +133,7 @@ export function JoinModal({ open, onClose }: { open: boolean; onClose: () => voi
           </button>
         </div>
 
-        {!preview ? (
+        {!privatePreview ? (
           <form onSubmit={handleLookup} className="space-y-4">
             <div className="space-y-1.5">
               <label className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -142,7 +145,6 @@ export function JoinModal({ open, onClose }: { open: boolean; onClose: () => voi
                 onChange={(e) => {
                   setInput(e.target.value);
                   setError(null);
-                  setPrivateMeta(null);
                   setRequestSent(false);
                 }}
                 placeholder={t.feed.joinModalPlaceholder}
@@ -171,7 +173,7 @@ export function JoinModal({ open, onClose }: { open: boolean; onClose: () => voi
                 disabled={checking || !input.trim()}
                 className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2.5 rounded-[14px] bg-[#6C151E] text-white text-sm font-bold gold-glow disabled:opacity-60 hover:brightness-110 transition-all cursor-pointer"
               >
-                {checking ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Continuer</span>}
+                {checking ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Rejoindre</span>}
                 {!checking && <ArrowRight className="w-4 h-4" />}
               </button>
             </div>
@@ -179,11 +181,11 @@ export function JoinModal({ open, onClose }: { open: boolean; onClose: () => voi
         ) : (
           <div className="space-y-4">
             <div className="relative rounded-[18px] overflow-hidden border border-white/15 bg-black/40">
-              {preview.posterUrl ? (
+              {privatePreview.posterUrl ? (
                 <img
-                  src={preview.posterUrl}
-                  alt={preview.title}
-                  className="w-full h-32 object-cover"
+                  src={privatePreview.posterUrl}
+                  alt={privatePreview.title}
+                  className="w-full h-32 object-cover blur-[3px] brightness-65"
                   referrerPolicy="no-referrer"
                 />
               ) : (
@@ -192,71 +194,51 @@ export function JoinModal({ open, onClose }: { open: boolean; onClose: () => voi
               <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/15" />
               <div className="absolute top-2.5 left-3 right-3 flex items-center justify-between text-[10px] font-bold">
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#6C151E]/95 text-[#F5DABF] font-mono tracking-wider">
-                  {preview.code}
+                  {privatePreview.code}
                 </span>
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-black/75 text-white">
-                  {preview.visibility === 'private' ? (
-                    <>
-                      <Lock className="w-2.5 h-2.5" /> Privée
-                    </>
-                  ) : (
-                    <>
-                      <Globe className="w-2.5 h-2.5" /> Publique
-                    </>
-                  )}
+                  <Lock className="w-2.5 h-2.5" /> Privée
                 </span>
               </div>
               <div className="absolute bottom-2.5 left-3 right-3 flex items-end justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="font-display text-base font-bold text-white truncate">{preview.title}</p>
+                  <p className="font-display text-base font-bold text-white truncate">
+                    {privatePreview.title}
+                  </p>
                   <p className="text-[11px] text-white/75 truncate">
-                    {preview.hostUsername ? `@${preview.hostUsername} · ` : ''}
-                    {preview.category || 'Séance en direct'}
+                    {privatePreview.hostUsername ? `@${privatePreview.hostUsername} · ` : ''}
+                    {privatePreview.category || 'Séance privée'}
                   </p>
                 </div>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/70 text-[10px] text-white/90 shrink-0 tabular-nums">
                   <Users className="w-2.5 h-2.5" />
-                  {preview.capacity} max
+                  {privatePreview.capacity} max
                 </span>
               </div>
             </div>
 
-            <p className="text-sm text-white/90 text-center">
-              Souhaitez-vous rejoindre <span className="font-bold text-[#F5DABF]">{preview.title}</span> maintenant ?
-            </p>
-            <p className="text-[11px] text-white/60 text-center -mt-2">
-              Si vous cliquez sur Non, vous serez redirigé vers l’accueil où cette salle apparaîtra dans « Salles en cours ».
-            </p>
-
-            {error && (
-              <div className="space-y-2.5 bg-[#E0745E]/15 border border-[#E0745E]/30 px-4 py-3 rounded-xl">
-                <p className="text-xs font-medium text-[#E0745E]">{error}</p>
-                {privateMeta && (
-                  <button
-                    type="button"
-                    disabled={requestSent}
-                    onClick={handleRequestAccess}
-                    className="w-full py-2.5 rounded-lg bg-[#6C151E] text-white font-bold text-xs disabled:opacity-60 cursor-pointer inline-flex items-center justify-center gap-1.5"
-                  >
-                    {requestSent ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" /> {t.feed.requestSent}
-                      </>
-                    ) : (
-                      <span>{t.feed.requestJoin}</span>
-                    )}
-                  </button>
-                )}
+            {requestSent ? (
+              <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-4 py-3 text-center space-y-1">
+                <p className="text-xs font-bold text-emerald-300 inline-flex items-center gap-1.5 justify-center">
+                  <Check className="w-3.5 h-3.5" /> Demande envoyée à l’hôte !
+                </p>
+                <p className="text-[11px] text-white/75">
+                  Dès qu’il accepte (même plus tard), vous recevrez une notification instantanée pour décider Oui ou Non d’y accéder. La salle reste enregistrée dans « Salles en cours ».
+                </p>
               </div>
+            ) : (
+              <p className="text-xs text-white/85 text-center leading-relaxed">
+                Cette salle est privée. Demandez l’accès à l’hôte : dès qu’il accepte, vous recevrez une notification pour entrer en un clic.
+              </p>
             )}
 
             <div className="flex items-center justify-between gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => {
-                  setPreview(null);
+                  setPrivatePreview(null);
                   setError(null);
-                  setPrivateMeta(null);
+                  setRequestSent(false);
                 }}
                 className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-2.5 rounded-[14px] text-xs font-medium text-white/75 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
               >
@@ -267,20 +249,26 @@ export function JoinModal({ open, onClose }: { open: boolean; onClose: () => voi
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleConfirmNo}
-                  className="min-h-[42px] px-4 py-2.5 rounded-[14px] glass-clear hover:bg-white/20 text-white text-sm font-semibold transition-colors cursor-pointer"
+                  onClick={handleGoHome}
+                  className="min-h-[42px] px-4 py-2.5 rounded-[14px] glass-clear hover:bg-white/20 text-white text-xs font-semibold transition-colors cursor-pointer"
                 >
-                  Non
+                  {requestSent ? 'Accueil' : 'Plus tard'}
                 </button>
-                <button
-                  type="button"
-                  disabled={joining}
-                  onClick={() => void handleConfirmYes()}
-                  className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2.5 rounded-[14px] bg-[#6C151E] text-white text-sm font-bold gold-glow disabled:opacity-60 hover:brightness-110 transition-all cursor-pointer"
-                >
-                  {joining ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Oui</span>}
-                  {!joining && <ArrowRight className="w-4 h-4" />}
-                </button>
+                {!requestSent && (
+                  <button
+                    type="button"
+                    disabled={requesting}
+                    onClick={() => void handleRequestAccess()}
+                    className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2.5 rounded-[14px] bg-[#6C151E] text-white text-xs font-bold gold-glow disabled:opacity-60 hover:brightness-110 transition-all cursor-pointer"
+                  >
+                    {requesting ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5" />
+                    )}
+                    <span>{t.feed.requestJoin}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

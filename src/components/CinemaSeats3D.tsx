@@ -507,7 +507,7 @@ function SketchfabGlbStage({
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
-    container.innerHTML = '';
+    container.replaceChildren();
     container.appendChild(renderer.domElement);
 
     const onContextLost = (e: Event) => {

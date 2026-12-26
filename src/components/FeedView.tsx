@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { formatTime } from './Brand';
 import { CharacterAvatar } from './CharacterAvatar';
+import { mergeLiveAndSavedRooms } from '../lib/roomHelpers';
 import { STREAMING_PLATFORMS, usePopcorn } from '../store/usePopcornStore';
 import type { CatalogItem, Room } from '../types';
 import { shareWatchlistLink } from './SharedWatchlistModal';
@@ -745,40 +746,10 @@ export function FeedView({
     return map;
   }, [savedCodeRooms]);
 
-  const liveRoomsAll = useMemo(() => {
-    const base = rooms.filter((r) => r.status === 'live');
-    const seenIds = new Set(base.map((r) => r.id));
-    const seenCodes = new Set(base.map((r) => r.code.toUpperCase()));
-    const extras: Room[] = [];
-    for (const s of savedCodeRooms) {
-      if (s.status !== 'live') continue;
-      const upperCode = s.code.toUpperCase();
-      if (seenIds.has(s.roomId) || seenCodes.has(upperCode)) continue;
-      const iso = new Date(s.addedAt || Date.now()).toISOString();
-      extras.push({
-        id: s.roomId,
-        code: upperCode,
-        host_id: s.hostId,
-        host_username: s.hostUsername || 'hôte',
-        host_display_name: s.hostUsername || 'Hôte',
-        title: s.title || `Salle ${upperCode}`,
-        category: s.category || 'Salle',
-        season: null,
-        episode: null,
-        visibility: s.visibility,
-        status: 'live',
-        capacity: s.capacity || 2,
-        source_type: 'stream_url',
-        source_url: '',
-        poster_url: s.posterUrl ?? null,
-        playback_state: { status: 'paused', position: 0, duration: 0, updatedAt: s.addedAt || Date.now() },
-        started_at: iso,
-        created_at: iso,
-        members: [],
-      });
-    }
-    return [...extras, ...base];
-  }, [rooms, savedCodeRooms]);
+  const liveRoomsAll = useMemo(
+    () => mergeLiveAndSavedRooms(rooms, savedCodeRooms),
+    [rooms, savedCodeRooms]
+  );
   const liveRooms = useMemo(
     () =>
       liveRoomsAll.filter((r) =>

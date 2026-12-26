@@ -130,7 +130,7 @@ export const VideoJsPlayer: React.FC<VideoJsPlayerProps> = ({
     videoEl.classList.add('vjs-big-play-centered', 'vjs-popcornplay');
     videoEl.setAttribute('playsinline', 'true');
     videoEl.setAttribute('preload', 'auto');
-    container.innerHTML = '';
+    container.replaceChildren();
     container.appendChild(videoEl);
 
     const player = videojs(videoEl, {

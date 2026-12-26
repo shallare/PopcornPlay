@@ -11,7 +11,7 @@ import {
   where,
 } from 'firebase/firestore';
 import type { Room as LiveKitRoom, RemoteTrack } from 'livekit-client';
-import { db } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import type { AudioMode, RoomMember } from '../types';
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
@@ -191,17 +191,29 @@ export function useRoomVoice({
     setVoiceError(null);
     lkConfigRef.current = null;
 
-    fetch('/api/voice/livekit-token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        roomId,
-        identity: myUserId,
-        name: myDisplayName || myUserId.slice(0, 20),
-      }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { enabled?: boolean; url?: string; token?: string } | null) => {
+    (async () => {
+      try {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+        if (!idToken || cancelled) {
+          if (!cancelled) setVoiceMode('p2p');
+          return;
+        }
+        const res = await fetch('/api/voice/livekit-token', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            roomId,
+            name: myDisplayName || myUserId.slice(0, 20),
+          }),
+        });
+        const data = (res.ok ? await res.json() : null) as {
+          enabled?: boolean;
+          url?: string;
+          token?: string;
+        } | null;
         if (cancelled) return;
         if (data?.enabled && data.url && data.token) {
           lkConfigRef.current = { url: data.url, token: data.token };
@@ -210,10 +222,10 @@ export function useRoomVoice({
         } else {
           setVoiceMode('p2p');
         }
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) setVoiceMode('p2p');
-      });
+      }
+    })();
 
     return () => {
       cancelled = true;
@@ -228,9 +240,17 @@ export function useRoomVoice({
     }
     let cancelled = false;
     setIceReady(false);
-    fetch('/api/voice/ice-servers')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { iceServers?: RTCIceServer[]; hasTurn?: boolean } | null) => {
+    (async () => {
+      try {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+        if (!idToken || cancelled) return;
+        const res = await fetch('/api/voice/ice-servers', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        const data = (res.ok ? await res.json() : null) as {
+          iceServers?: RTCIceServer[];
+          hasTurn?: boolean;
+        } | null;
         if (cancelled || !data || !Array.isArray(data.iceServers) || data.iceServers.length === 0) {
           return;
         }
@@ -239,13 +259,12 @@ export function useRoomVoice({
           iceCandidatePoolSize: 4,
         };
         hasTurnRef.current = Boolean(data.hasTurn);
-      })
-      .catch(() => {
+      } catch {
         // Keep reliable default STUN servers
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setIceReady(true);
-      });
+      }
+    })();
     return () => {
       cancelled = true;
     };

@@ -32,6 +32,15 @@ import {
   presignR2Url,
   resolveAllowedVideoFormat,
 } from './r2.js';
+import {
+  MAX_CACHE_ENTRIES,
+  checkRateLimit,
+  cleanEnvVal,
+  escapeHtml,
+  isPrivateIpAddress,
+  pruneCache,
+  type CacheEntry,
+} from './security.js';
 
 if (typeof process.loadEnvFile === 'function') {
   try {
@@ -104,35 +113,8 @@ const GENRE_MAP_EN: Record<number, string> = {
   10768: 'Inspiration Historique',
 };
 
-interface CacheEntry {
-  expiresAt: number;
-  data: unknown;
-}
-
 const cache = new Map<string, CacheEntry>();
 const inflightCatalog = new Map<string, Promise<unknown[]>>();
-
-function isPrivateIpAddress(ip: string): boolean {
-  const clean = ip.replace(/^::ffff:/i, '').toLowerCase();
-  if (net.isIPv4(clean)) {
-    const parts = clean.split('.').map((n) => Number.parseInt(n, 10));
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a >= 224) return true;
-    return false;
-  }
-  if (net.isIPv6(clean)) {
-    if (clean === '::' || clean === '::1') return true;
-    if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) return true;
-    return false;
-  }
-  return true;
-}
 
 async function validatePublicHttpUrl(rawUrl: string): Promise<URL | null> {
   try {
@@ -901,9 +883,76 @@ async function proxyVidlinkRequest(targetPath: string, req: express.Request, res
 
 export function createApiApp() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '256kb' }));
+
+  const ADMIN_EMAIL_LOWER = (process.env.ADMIN_NOTIFY_EMAIL || 'shallare19@gmail.com')
+    .trim()
+    .toLowerCase();
+
+  let cachedFirebaseWebApiKey: string | null | undefined;
+  const getFirebaseWebApiKey = (): string | null => {
+    if (cachedFirebaseWebApiKey !== undefined) return cachedFirebaseWebApiKey;
+    const envKey = (process.env.FIREBASE_WEB_API_KEY || '').trim();
+    if (envKey) {
+      cachedFirebaseWebApiKey = envKey;
+      return envKey;
+    }
+    try {
+      const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+      const raw = fs.readFileSync(cfgPath, 'utf8');
+      const parsed = JSON.parse(raw) as { apiKey?: string };
+      cachedFirebaseWebApiKey =
+        typeof parsed.apiKey === 'string' && parsed.apiKey.trim() ? parsed.apiKey.trim() : null;
+      return cachedFirebaseWebApiKey;
+    } catch {
+      cachedFirebaseWebApiKey = null;
+      return null;
+    }
+  };
+
+  const verifyFirebaseUser = async (
+    authHeader: string | undefined
+  ): Promise<{ uid: string; email: string } | null> => {
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken || idToken.length > 4096) return null;
+    const apiKey = getFirebaseWebApiKey();
+    if (!apiKey) return null;
+    try {
+      const resp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as {
+        users?: Array<{ localId?: string; email?: string; disabled?: boolean }>;
+      };
+      const user = data.users?.[0];
+      if (!user || user.disabled || !user.localId) return null;
+      return {
+        uid: user.localId,
+        email: typeof user.email === 'string' ? user.email.trim().toLowerCase() : '',
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const verifyFirebaseIdToken = async (authHeader: string | undefined): Promise<string | null> => {
+    const user = await verifyFirebaseUser(authHeader);
+    return user ? user.uid : null;
+  };
+
+  const voiceTokenBuckets = new Map<string, number[]>();
+  const voiceIceBuckets = new Map<string, number[]>();
 
   app.get('/api/health', (_req, res) => {
+    pruneCache(cache, MAX_CACHE_ENTRIES);
     res.json({
       ok: true,
       mode: 'live',
@@ -2539,13 +2588,6 @@ export function createApiApp() {
 
   // Admin payment request email alerts (Resend API or Gmail/SMTP via nodemailer)
   const payNotifyBuckets = new Map<string, number[]>();
-  const escapeHtml = (v: unknown): string =>
-    String(v ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
 
   const getEmailProviderStatus = () => {
     const adminEmail = (process.env.ADMIN_NOTIFY_EMAIL || 'shallare19@gmail.com').trim();
@@ -2568,8 +2610,15 @@ export function createApiApp() {
     };
   };
 
-  app.get('/api/payments/notify/status', (_req, res) => {
+  app.get('/api/payments/notify/status', async (req, res) => {
     const st = getEmailProviderStatus();
+    res.setHeader('Cache-Control', 'no-store');
+    const user = await verifyFirebaseUser(req.headers.authorization);
+    const isAdminUser = Boolean(user && user.email && user.email === ADMIN_EMAIL_LOWER);
+    if (!isAdminUser) {
+      res.json({ configured: st.configured });
+      return;
+    }
     res.json({
       configured: st.configured,
       provider: st.provider,
@@ -2583,18 +2632,22 @@ export function createApiApp() {
   });
 
   app.post('/api/payments/notify', async (req, res) => {
+    const user = await verifyFirebaseUser(req.headers.authorization);
+    if (!user) {
+      res.status(401).json({ ok: false, emailed: false, error: 'Authentification requise.' });
+      return;
+    }
     const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'local')
       .split(',')[0]
       .trim();
-    const now = Date.now();
     const windowMs = 10 * 60 * 1000;
-    const recent = (payNotifyBuckets.get(ip) ?? []).filter((t) => now - t < windowMs);
-    if (recent.length >= 10) {
+    if (
+      !checkRateLimit(payNotifyBuckets, `u:${user.uid}`, 10, windowMs) ||
+      !checkRateLimit(payNotifyBuckets, `ip:${ip}`, 20, windowMs)
+    ) {
       res.status(429).json({ ok: false, emailed: false, error: 'Trop de requêtes.' });
       return;
     }
-    recent.push(now);
-    payNotifyBuckets.set(ip, recent);
 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const referenceCode = String(body.referenceCode ?? '').trim().slice(0, 24);
@@ -2613,7 +2666,7 @@ export function createApiApp() {
 
     const st = getEmailProviderStatus();
     if (!st.configured) {
-      res.json({ ok: true, emailed: false, configured: false, adminEmail: st.adminEmail });
+      res.json({ ok: true, emailed: false, configured: false });
       return;
     }
 
@@ -3063,7 +3116,16 @@ export function createApiApp() {
   });
 
   // Return WebRTC ICE servers (STUN + Cloudflare Realtime TURN or manual TURN relay for strict NAT/4G)
-  app.get('/api/voice/ice-servers', async (_req, res) => {
+  app.get('/api/voice/ice-servers', async (req, res) => {
+    const uid = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!uid) {
+      res.status(401).json({ ok: false, error: 'Authentification requise.' });
+      return;
+    }
+    if (!checkRateLimit(voiceIceBuckets, uid, 30, 10 * 60_000)) {
+      res.status(429).json({ ok: false, error: 'Trop de requêtes vocales.' });
+      return;
+    }
     const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
@@ -3072,12 +3134,6 @@ export function createApiApp() {
     ];
     let hasTurn = false;
 
-    const cleanEnvVal = (v?: string) =>
-      (v || '')
-        .replace(/[\u200B-\u200D\uFEFF]/g, '')
-        .trim()
-        .replace(/^["']+|["']+$/g, '')
-        .trim();
     const cfTurnKeyId = cleanEnvVal(process.env.CLOUDFLARE_TURN_KEY_ID);
     const cfTurnApiToken = cleanEnvVal(process.env.CLOUDFLARE_TURN_API_TOKEN).replace(/^Bearer\s+/i, '').trim();
     let turnUpstreamStatus: number | null = null;
@@ -3170,6 +3226,16 @@ export function createApiApp() {
   // Mint short-lived LiveKit Cloud access tokens server-side (keeps LIVEKIT_API_SECRET off the client).
   // When LiveKit env vars are absent, returns { enabled: false, mode: 'p2p' } so the client falls back cleanly.
   app.post('/api/voice/livekit-token', async (req, res) => {
+    const uid = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!uid) {
+      res.status(401).json({ ok: false, enabled: false, error: 'Authentification requise.' });
+      return;
+    }
+    if (!checkRateLimit(voiceTokenBuckets, uid, 30, 10 * 60_000)) {
+      res.status(429).json({ ok: false, enabled: false, error: 'Trop de requêtes vocales.' });
+      return;
+    }
+
     const livekitUrl = (process.env.LIVEKIT_URL || '').trim();
     const apiKey = (process.env.LIVEKIT_API_KEY || '').trim();
     const apiSecret = (process.env.LIVEKIT_API_SECRET || '').trim();
@@ -3181,21 +3247,18 @@ export function createApiApp() {
     }
 
     const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim() : '';
-    const rawIdentity = typeof req.body?.identity === 'string' ? req.body.identity.trim() : '';
     const rawName = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
 
-    if (
-      !/^[A-Za-z0-9_-]{3,128}$/.test(rawRoomId) ||
-      !/^[A-Za-z0-9_.:-]{2,128}$/.test(rawIdentity)
-    ) {
-      res.status(400).json({ ok: false, error: 'Paramètres de salle ou d’identité invalides.' });
+    if (!/^[A-Za-z0-9_-]{3,128}$/.test(rawRoomId)) {
+      res.status(400).json({ ok: false, error: 'Paramètres de salle invalides.' });
       return;
     }
 
     try {
+      // Bind LiveKit identity strictly to the verified Firebase uid to prevent spoofing
       const token = new AccessToken(apiKey, apiSecret, {
-        identity: rawIdentity,
-        name: rawName || rawIdentity.slice(0, 24),
+        identity: uid,
+        name: rawName || uid.slice(0, 24),
         ttl: '2h',
       });
       token.addGrant({
@@ -3221,53 +3284,6 @@ export function createApiApp() {
   });
 
   // Cloudflare R2 video upload storage (S3-compatible presigned PUT/GET)
-  let cachedFirebaseWebApiKey: string | null | undefined;
-  const getFirebaseWebApiKey = (): string | null => {
-    if (cachedFirebaseWebApiKey !== undefined) return cachedFirebaseWebApiKey;
-    const envKey = (process.env.FIREBASE_WEB_API_KEY || '').trim();
-    if (envKey) {
-      cachedFirebaseWebApiKey = envKey;
-      return envKey;
-    }
-    try {
-      const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-      const raw = fs.readFileSync(cfgPath, 'utf8');
-      const parsed = JSON.parse(raw) as { apiKey?: string };
-      cachedFirebaseWebApiKey =
-        typeof parsed.apiKey === 'string' && parsed.apiKey.trim() ? parsed.apiKey.trim() : null;
-      return cachedFirebaseWebApiKey;
-    } catch {
-      cachedFirebaseWebApiKey = null;
-      return null;
-    }
-  };
-
-  const verifyFirebaseIdToken = async (authHeader: string | undefined): Promise<string | null> => {
-    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-    const idToken = authHeader.slice(7).trim();
-    if (!idToken || idToken.length > 4096) return null;
-    const apiKey = getFirebaseWebApiKey();
-    if (!apiKey) return null;
-    try {
-      const resp = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-          signal: AbortSignal.timeout(6000),
-        }
-      );
-      if (!resp.ok) return null;
-      const data = (await resp.json()) as { users?: Array<{ localId?: string; disabled?: boolean }> };
-      const user = data.users?.[0];
-      if (!user || user.disabled || !user.localId) return null;
-      return user.localId;
-    } catch {
-      return null;
-    }
-  };
-
   const r2UploadBuckets = new Map<string, number[]>();
 
   app.get('/api/r2/status', (_req, res) => {
@@ -3306,17 +3322,13 @@ export function createApiApp() {
     }
 
     // Per-user rate limit: 15 presigned uploads per 10 minutes
-    const now = Date.now();
-    const recent = (r2UploadBuckets.get(uid) || []).filter((ts) => now - ts < 10 * 60_000);
-    if (recent.length >= 15) {
+    if (!checkRateLimit(r2UploadBuckets, uid, 15, 10 * 60_000)) {
       res.status(429).json({
         ok: false,
         error: 'Trop d’imports vidéo récents. Patientez quelques minutes.',
       });
       return;
     }
-    recent.push(now);
-    r2UploadBuckets.set(uid, recent);
 
     const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
     const contentType = typeof req.body?.contentType === 'string' ? req.body.contentType.trim() : '';

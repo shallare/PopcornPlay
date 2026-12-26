@@ -124,6 +124,8 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const [invitedFriendMap, setInvitedFriendMap] = useState<Record<string, boolean>>({});
   const [selectedMember, setSelectedMember] = useState<RoomMember | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
+  const [hostExitOpen, setHostExitOpen] = useState(false);
+  const [hostClosing, setHostClosing] = useState(false);
   const [reportSent, setReportSent] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -1312,6 +1314,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const actualIsHost =
     isAdmin || room.host_id === profile?.id || meMember?.role === 'host' || meMember?.role === 'cohost';
   const isOwner = isAdmin || room.host_id === profile?.id;
+  const isActualHost = room.host_id === profile?.id;
   // Strictly host-only playback control (only room.host_id drives play/pause/seek for the whole room)
   const isPlaybackHost = room.host_id === profile?.id;
   const isController = isPlaybackHost && !simulateViewer;
@@ -2048,9 +2051,15 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <button
               type="button"
-              onClick={() => leaveRoom(room.id)}
+              onClick={() => {
+                if (isActualHost && room.status !== 'ended') {
+                  setHostExitOpen(true);
+                } else {
+                  void leaveRoom(room.id);
+                }
+              }}
               className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
-              aria-label="Quitter la salle"
+              aria-label={isActualHost ? 'Fermer ou rester dans la salle' : 'Quitter la salle'}
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
@@ -4019,6 +4028,67 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             setSocialModalTab(null);
           }}
         />
+      )}
+      {hostExitOpen && (
+        <div
+          className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-sm"
+          onClick={() => !hostClosing && setHostExitOpen(false)}
+        >
+          <div
+            className="glass rounded-t-[26px] sm:rounded-[24px] w-full max-w-sm p-5 sm:p-6 pb-safe space-y-4 bg-[#140B0D]/95 border border-white/15"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#6C151E]/80 text-[#F5DABF] flex items-center justify-center shrink-0">
+                <Power className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-display font-bold text-base text-white">
+                  Fermer la salle pour quitter ?
+                </h3>
+                <p className="text-[11px] text-white/65 truncate">{room.title}</p>
+              </div>
+            </div>
+            <p className="text-xs text-white/80 leading-relaxed">
+              En tant qu’hôte, vous ne pouvez pas quitter la salle sans la fermer. Si vous utilisez le retour du navigateur, vous disposerez de <span className="font-bold text-[#F5DABF]">3 minutes</span> pour revenir avant fermeture automatique.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                disabled={hostClosing}
+                onClick={() => setHostExitOpen(false)}
+                className="flex-1 py-3 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Rester dans la salle
+              </button>
+              <button
+                type="button"
+                disabled={hostClosing}
+                onClick={async () => {
+                  setHostClosing(true);
+                  try {
+                    const res = await endRoom(room.id);
+                    if (!res.ok) {
+                      setToast(res.error || 'Impossible de fermer la salle.');
+                    } else {
+                      setHostExitOpen(false);
+                    }
+                  } finally {
+                    setHostClosing(false);
+                  }
+                }}
+                className="flex-1 py-3 px-4 rounded-xl bg-[#6C151E] hover:brightness-110 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 gold-glow transition-all cursor-pointer disabled:opacity-60"
+              >
+                {hostClosing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Power className="w-3.5 h-3.5" />
+                )}
+                <span>Fermer et quitter</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

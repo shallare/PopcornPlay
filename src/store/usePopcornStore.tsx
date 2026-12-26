@@ -27,6 +27,7 @@ import { getBackgroundPreset, isVideoBackgroundUrl, type BackgroundThemeId } fro
 import { CHARACTER_PRESETS, resolveCharacterByAvatarUrl } from '../data/characters';
 import { canUse3DCharacters, canUseLiveBackgrounds, getCopy, planCapacity } from '../i18n';
 import { auth, db, googleProvider, handleFirestoreError, isAbortError, OperationType } from '../lib/firebase';
+import { extractRoomCode, isHostGraceExpired } from '../lib/roomHelpers';
 import type {
   AudioMode,
   BillingCycle,
@@ -142,6 +143,22 @@ export interface UserSearchResult {
   roomCode?: string;
 }
 
+export interface AppNotice {
+  id: string;
+  title?: string;
+  message: string;
+  tone: 'info' | 'warning' | 'success';
+  roomCode?: string;
+  createdAt: number;
+}
+
+export interface HostGraceState {
+  roomId: string;
+  roomCode: string;
+  roomTitle: string;
+  deadlineAt: number;
+}
+
 interface PopcornContextValue {
   authReady: boolean;
   authAuthenticated: boolean;
@@ -190,6 +207,9 @@ interface PopcornContextValue {
   roomInvites: RoomInviteItem[];
   savedCodeRooms: RoomCodePreview[];
   preselectedFriendUids: string[];
+  appNotices: AppNotice[];
+  activeToast: AppNotice | null;
+  hostGrace: HostGraceState | null;
   pendingResumePrefs: ResumePrefs | null;
   savePaymentConfig: (cfg: Omit<PaymentConfig, 'updatedAt'>) => Promise<boolean>;
   submitPaymentRequest: (input: {
@@ -245,6 +265,11 @@ interface PopcornContextValue {
   respondRoomInvite: (inviteId: string, acceptAndJoin: boolean) => Promise<void>;
   setPreselectedFriendUids: React.Dispatch<React.SetStateAction<string[]>>;
   openCreateRoomWithFriends: (friendUids: string[]) => void;
+  pushAppNotice: (notice: Omit<AppNotice, 'id' | 'createdAt'>) => void;
+  dismissAppNotice: (id: string) => void;
+  dismissActiveToast: () => void;
+  startHostGrace: (room: { id: string; code: string; title: string }) => void;
+  clearHostGrace: () => void;
   consumeResumePrefs: (roomCode: string) => ResumePrefs | null;
   resumeWatching: (item: ContinueWatchingItem) => Promise<void>;
   openRoom: (code: string) => void;
@@ -522,6 +547,12 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
   const [roomInvites, setRoomInvites] = useState<RoomInviteItem[]>([]);
   const [savedCodeRooms, setSavedCodeRooms] = useState<RoomCodePreview[]>([]);
   const [preselectedFriendUids, setPreselectedFriendUids] = useState<string[]>([]);
+  const [appNotices, setAppNotices] = useState<AppNotice[]>([]);
+  const [activeToast, setActiveToast] = useState<AppNotice | null>(null);
+  const [hostGrace, setHostGrace] = useState<HostGraceState | null>(null);
+  const seenInviteIdsRef = useRef<Set<string> | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const hostGraceRef = useRef<HostGraceState | null>(null);
   const [presenceTick, setPresenceTick] = useState(0);
   const [pendingResumePrefs, setPendingResumePrefs] = useState<ResumePrefs | null>(null);
   const [paymentConfig, setPaymentConfig] = useState<PaymentConfig>({
@@ -1491,24 +1522,41 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         limit(20)
       ),
       (snap) => {
-        setRoomInvites(
-          snap.docs.map((ds) => {
-            const d = ds.data();
-            return {
-              id: String(d.id ?? ds.id),
-              roomId: String(d.roomId ?? ''),
-              roomCode: String(d.roomCode ?? ''),
-              roomTitle: String(d.roomTitle ?? 'Séance PopcornPlay'),
-              visibility: d.visibility === 'private' ? 'private' : 'public',
-              fromUid: String(d.fromUid ?? ''),
-              fromUsername: String(d.fromUsername ?? ''),
-              fromDisplayName: String(d.fromDisplayName ?? ''),
-              toUid: String(d.toUid ?? ''),
-              status: 'pending',
-              createdAt: toIsoString(d.createdAt),
-            };
-          })
-        );
+        const mapped: RoomInviteItem[] = snap.docs.map((ds) => {
+          const d = ds.data();
+          return {
+            id: String(d.id ?? ds.id),
+            roomId: String(d.roomId ?? ''),
+            roomCode: String(d.roomCode ?? ''),
+            roomTitle: String(d.roomTitle ?? 'Séance PopcornPlay'),
+            visibility: d.visibility === 'private' ? 'private' : 'public',
+            fromUid: String(d.fromUid ?? ''),
+            fromUsername: String(d.fromUsername ?? ''),
+            fromDisplayName: String(d.fromDisplayName ?? ''),
+            toUid: String(d.toUid ?? ''),
+            status: 'pending',
+            createdAt: toIsoString(d.createdAt),
+          };
+        });
+        if (seenInviteIdsRef.current !== null) {
+          for (const inv of mapped) {
+            if (!seenInviteIdsRef.current.has(inv.id)) {
+              const notice: AppNotice = {
+                id: `inv-${inv.id}-${Date.now()}`,
+                title: inv.visibility === 'private' ? 'Accès autorisé / Invitation privée' : 'Invitation en salle',
+                message: `${inv.fromDisplayName} t’invite dans « ${inv.roomTitle} » (${inv.roomCode}).`,
+                tone: 'success',
+                roomCode: inv.roomCode,
+                createdAt: Date.now(),
+              };
+              setActiveToast(notice);
+              if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+              toastTimerRef.current = window.setTimeout(() => setActiveToast(null), 5500);
+            }
+          }
+        }
+        seenInviteIdsRef.current = new Set(mapped.map((m) => m.id));
+        setRoomInvites(mapped);
       },
       (error) => {
         if (!isAbortError(error)) console.warn('[roomInvites snapshot]', error);
@@ -1689,7 +1737,122 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     setActiveTab('create');
   }, []);
 
-  const openRoom = useCallback((code: string) => setActiveRoomCode(code.toUpperCase()), []);
+  const pushAppNotice = useCallback((input: Omit<AppNotice, 'id' | 'createdAt'>) => {
+    const notice: AppNotice = {
+      ...input,
+      id: `notice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: Date.now(),
+    };
+    setAppNotices((prev) => [notice, ...prev].slice(0, 12));
+    setActiveToast(notice);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setActiveToast(null), 5500);
+  }, []);
+
+  const dismissAppNotice = useCallback((id: string) => {
+    setAppNotices((prev) => prev.filter((n) => n.id !== id));
+  }, []);
+
+  const dismissActiveToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setActiveToast(null);
+  }, []);
+
+  const persistHostGrace = useCallback(
+    (next: HostGraceState | null) => {
+      hostGraceRef.current = next;
+      setHostGrace(next);
+      if (!uid) return;
+      try {
+        const key = `popcornplay_host_grace_${uid}`;
+        if (next) {
+          window.localStorage.setItem(key, JSON.stringify(next));
+        } else {
+          window.localStorage.removeItem(key);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [uid]
+  );
+
+  const startHostGrace = useCallback(
+    (room: { id: string; code: string; title: string }) => {
+      const next: HostGraceState = {
+        roomId: room.id,
+        roomCode: room.code.toUpperCase(),
+        roomTitle: room.title,
+        deadlineAt: Date.now() + 3 * 60 * 1000,
+      };
+      persistHostGrace(next);
+      pushAppNotice({
+        title: 'Salle toujours ouverte',
+        message: `Vous avez 3 minutes pour rejoindre « ${room.title} » sinon elle sera fermée automatiquement.`,
+        tone: 'warning',
+        roomCode: next.roomCode,
+      });
+    },
+    [persistHostGrace, pushAppNotice]
+  );
+
+  const clearHostGrace = useCallback(() => {
+    persistHostGrace(null);
+  }, [persistHostGrace]);
+
+  // Restore persisted host grace timer on login/refresh
+  useEffect(() => {
+    if (!uid) {
+      hostGraceRef.current = null;
+      setHostGrace(null);
+      seenInviteIdsRef.current = null;
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(`popcornplay_host_grace_${uid}`);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<HostGraceState>;
+      if (
+        typeof parsed.roomId === 'string' &&
+        typeof parsed.roomCode === 'string' &&
+        typeof parsed.roomTitle === 'string' &&
+        typeof parsed.deadlineAt === 'number'
+      ) {
+        const state: HostGraceState = {
+          roomId: parsed.roomId,
+          roomCode: parsed.roomCode.toUpperCase(),
+          roomTitle: parsed.roomTitle,
+          deadlineAt: parsed.deadlineAt,
+        };
+        hostGraceRef.current = state;
+        setHostGrace(state);
+      }
+    } catch {
+      // Ignore corrupt localStorage
+    }
+  }, [uid]);
+
+  // Cancel grace timer automatically if the host rejoins the room
+  useEffect(() => {
+    if (hostGrace && activeRoomCode && activeRoomCode.toUpperCase() === hostGrace.roomCode.toUpperCase()) {
+      clearHostGrace();
+    }
+  }, [activeRoomCode, hostGrace, clearHostGrace]);
+
+  const openRoom = useCallback((code: string) => {
+    const upper = code.toUpperCase();
+    setActiveRoomCode(upper);
+    try {
+      if (window.history.state?.popcornRoom !== upper) {
+        window.history.pushState({ ...(window.history.state ?? {}), popcornRoom: upper }, '');
+      }
+    } catch {
+      // Ignore history API issues in restricted iframes
+    }
+  }, []);
   const exitRoom = useCallback(() => setActiveRoomCode(null), []);
 
   const signInWithGoogle = async (): Promise<boolean> => {
@@ -2064,13 +2227,76 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     if (!uid) return;
     const inv = roomInvites.find((i) => i.id === inviteId);
     if (!inv) return;
+
+    if (!acceptAndJoin) {
+      try {
+        await updateDoc(doc(db, 'roomInvites', inviteId), {
+          status: 'declined',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        if (!isAbortError(error)) {
+          handleFirestoreError(error, OperationType.UPDATE, `roomInvites/${inviteId}`);
+        }
+      }
+      return;
+    }
+
+    // Check if the room is still open before attempting to join
+    const cleanCode = extractRoomCode(inv.roomCode);
+    let roomClosed = false;
+    try {
+      if (cleanCode.length >= 4 && cleanCode.length <= 16) {
+        const codeSnap = await getDoc(doc(db, 'roomCodes', cleanCode));
+        if (!codeSnap.exists() || String(codeSnap.data()?.status ?? '') === 'ended') {
+          roomClosed = true;
+        }
+      } else {
+        roomClosed = true;
+      }
+    } catch {
+      // Fall back to joinRoom check below
+    }
+
+    if (roomClosed) {
+      try {
+        await updateDoc(doc(db, 'roomInvites', inviteId), {
+          status: 'declined',
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Ignore dismiss failure
+      }
+      removeSavedCodeRoom(inv.roomId);
+      pushAppNotice({
+        title: inv.roomTitle,
+        message: "T'arrive trop tard, salle fermée",
+        tone: 'warning',
+      });
+      return;
+    }
+
     try {
       await updateDoc(doc(db, 'roomInvites', inviteId), {
-        status: acceptAndJoin ? 'accepted' : 'declined',
+        status: 'accepted',
         updatedAt: serverTimestamp(),
       });
-      if (acceptAndJoin) {
-        await joinRoom(inv.roomCode);
+      const res = await joinRoom(inv.roomCode);
+      if (!res.ok) {
+        if (res.reason === 'not_found') {
+          removeSavedCodeRoom(inv.roomId);
+          pushAppNotice({
+            title: inv.roomTitle,
+            message: "T'arrive trop tard, salle fermée",
+            tone: 'warning',
+          });
+        } else if (res.reason === 'full') {
+          pushAppNotice({
+            title: inv.roomTitle,
+            message: 'Cette salle affiche complet.',
+            tone: 'warning',
+          });
+        }
       }
     } catch (error) {
       if (!isAbortError(error)) {
@@ -2206,9 +2432,13 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       let emailed = false;
       let configured = false;
       try {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null);
         const resp = await fetch('/api/payments/notify', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
           body: JSON.stringify({
             referenceCode: input.referenceCode.trim(),
             itemLabel: input.itemLabel,
@@ -2392,20 +2622,31 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      void fetch('/api/payments/notify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          referenceCode: cleanCode,
-          itemLabel: `Code cadeau ${cleanCode} (${itemType === 'pass_24h' ? 'Pass 24h' : plan.toUpperCase()})`,
-          username: profile.username,
-          displayName: profile.display_name,
-          amountFcfa: 0,
-          method: 'promo_code',
-          payerPhone: '',
-          txReference: cleanCode,
-        }),
-      }).catch(() => {});
+      void (async () => {
+        try {
+          const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+          if (!idToken) return;
+          await fetch('/api/payments/notify', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              referenceCode: cleanCode,
+              itemLabel: `Code cadeau ${cleanCode} (${itemType === 'pass_24h' ? 'Pass 24h' : plan.toUpperCase()})`,
+              username: profile.username,
+              displayName: profile.display_name,
+              amountFcfa: 0,
+              method: 'promo_code',
+              payerPhone: '',
+              txReference: cleanCode,
+            }),
+          });
+        } catch {
+          // best-effort notification
+        }
+      })();
       return { ok: true, message: `Code ${cleanCode} vérifié ! Activation en attente par l’admin.` };
     } catch {
       return { ok: false, message: 'Impossible de vérifier ce code.' };
@@ -2631,13 +2872,6 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `rooms/${id}`);
     }
-  };
-
-  const extractRoomCode = (rawInput: string): string => {
-    const cleaned = rawInput.trim();
-    const match = cleaned.match(/[?&]room=([A-Za-z0-9-]{4,20})|\/c\/([A-Za-z0-9-]{4,20})/);
-    const extracted = match ? (match[1] || match[2]) : cleaned;
-    return extracted.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   };
 
   const lookupRoomByCode = async (
@@ -2982,6 +3216,66 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         }
       }
       await batch.commit();
+
+      // Send an instant persistent Firestore notification (roomInvite) to the approved requester
+      // so they receive it even hours later and can choose Oui / Non to enter.
+      if (accept && profile) {
+        let roomCode = '';
+        let roomTitle = 'Salle privée';
+        let roomVis: RoomVisibility = 'private';
+        const localRoom = roomsRef.current.find((r) => r.id === req.room_id);
+        if (localRoom) {
+          roomCode = localRoom.code;
+          roomTitle = localRoom.title;
+          roomVis = localRoom.visibility;
+        } else {
+          try {
+            const snap = await getDoc(doc(db, 'rooms', req.room_id));
+            if (snap.exists()) {
+              const d = snap.data();
+              roomCode = String(d.code ?? '');
+              roomTitle = String(d.title ?? 'Salle privée');
+              roomVis = d.visibility === 'private' ? 'private' : 'public';
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+        if (roomCode && req.user_id !== uid) {
+          const inviteId = `${req.room_id}__${req.user_id}`;
+          try {
+            const existingInv = await getDoc(doc(db, 'roomInvites', inviteId));
+            if (existingInv.exists()) {
+              await updateDoc(doc(db, 'roomInvites', inviteId), {
+                status: 'pending',
+                roomCode: roomCode.slice(0, 16),
+                roomTitle: roomTitle.slice(0, 180),
+                visibility: roomVis,
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              await setDoc(doc(db, 'roomInvites', inviteId), {
+                id: inviteId,
+                roomId: req.room_id,
+                roomCode: roomCode.slice(0, 16),
+                roomTitle: roomTitle.slice(0, 180),
+                visibility: roomVis,
+                fromUid: uid,
+                fromUsername: profile.username.slice(0, 64),
+                fromDisplayName: profile.display_name.slice(0, 80),
+                toUid: req.user_id,
+                status: 'pending',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } catch (invErr) {
+            if (!isAbortError(invErr)) {
+              console.warn('[respondJoinRequest invite notify]', invErr);
+            }
+          }
+        }
+      }
     } catch (error) {
       if (!isAbortError(error)) {
         handleFirestoreError(error, OperationType.WRITE, `rooms/${req.room_id}/joinRequests/${req.user_id}`);
@@ -3078,11 +3372,50 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       prev[roomId] ? { ...prev, [roomId]: { ...prev[roomId], status: 'ended' } } : prev
     );
 
+    if (hostGraceRef.current?.roomId === roomId) {
+      clearHostGrace();
+    }
     if (roomCode && activeRoomCode?.toUpperCase() === roomCode.toUpperCase()) {
       exitRoom();
     }
     return { ok: true };
   };
+
+  const endRoomRef = useRef(endRoom);
+  endRoomRef.current = endRoom;
+
+  useEffect(() => {
+    if (!hostGrace || !uid) return;
+    let closing = false;
+    const check = () => {
+      if (closing) return;
+      // Clear immediately if the room is already ended locally
+      const found = roomsRef.current.find((r) => r.id === hostGrace.roomId);
+      if (found && found.status === 'ended') {
+        clearHostGrace();
+        return;
+      }
+      if (isHostGraceExpired(hostGrace.deadlineAt)) {
+        closing = true;
+        const { roomId, roomTitle } = hostGrace;
+        void endRoomRef.current(roomId).then((res) => {
+          clearHostGrace();
+          if (res.ok) {
+            pushAppNotice({
+              title: roomTitle,
+              message: `La salle « ${roomTitle} » a été fermée automatiquement après 3 minutes d’absence.`,
+              tone: 'warning',
+            });
+          } else {
+            closing = false;
+          }
+        });
+      }
+    };
+    check();
+    const id = window.setInterval(check, 1000);
+    return () => window.clearInterval(id);
+  }, [hostGrace, uid, clearHostGrace, pushAppNotice]);
 
   const deleteRoom = async (roomId: string) => {
     if (!uid) return;
@@ -4011,6 +4344,9 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         roomInvites,
         savedCodeRooms,
         preselectedFriendUids,
+        appNotices,
+        activeToast,
+        hostGrace,
         pendingResumePrefs,
         savePaymentConfig,
         submitPaymentRequest,
@@ -4041,6 +4377,11 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         respondRoomInvite,
         setPreselectedFriendUids,
         openCreateRoomWithFriends,
+        pushAppNotice,
+        dismissAppNotice,
+        dismissActiveToast,
+        startHostGrace,
+        clearHostGrace,
         consumeResumePrefs,
         resumeWatching,
         openRoom,

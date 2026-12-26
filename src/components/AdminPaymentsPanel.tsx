@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatFcfa } from '../data/monetization';
+import { auth } from '../lib/firebase';
 import { usePopcorn } from '../store/usePopcornStore';
 import type { PlanTier } from '../types';
 
@@ -58,19 +59,36 @@ export function AdminPaymentsPanel() {
   } | null>(null);
 
   useEffect(() => {
-    fetch('/api/payments/notify/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d && typeof d.configured === 'boolean') {
+    if (!isAdmin) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+        if (!idToken || cancelled) return;
+        const r = await fetch('/api/payments/notify/status', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!r.ok || cancelled) return;
+        const d = (await r.json()) as {
+          configured?: boolean;
+          provider?: string;
+          adminEmail?: string;
+        };
+        if (!cancelled && typeof d.configured === 'boolean') {
           setEmailStatus({
             configured: d.configured,
             provider: String(d.provider || 'none'),
-            adminEmail: String(d.adminEmail || 'shallare19@gmail.com'),
+            adminEmail: String(d.adminEmail || ''),
           });
         }
-      })
-      .catch(() => {});
-  }, []);
+      } catch {
+        // Ignore status check error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin]);
 
   useEffect(() => {
     setWaveNumber(paymentConfig.waveNumber);

@@ -1,41 +1,31 @@
-This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
+# PopcornPlay Workspace Guidelines
 
-## Expo has changed — do not trust your training data
+This is a **full-stack React + Vite + Express + Firebase Firestore** web application (`PopcornPlay`), deployed both on AI Studio and Vercel (`https://www.popcornplay.fun`).
 
-Expo ships breaking changes every SDK release. APIs you remember are likely renamed, moved, or removed. Before writing any code that touches an Expo, EAS, or React Native API:
+## Stack & Commands
 
-1. Read the major version of the `expo` package in `package.json`.
-2. Fetch the matching versioned docs: `https://docs.expo.dev/versions/v<major>.0.0/`
-3. For anything else, fetch https://docs.expo.dev/llms.txt — an index of all Expo docs with corrections to common LLM misconceptions. Follow its links to the specific page you need; never answer from memory.
-
-## Commands
-
-Use `bunx` instead of `npx` if the project uses bun (`bun.lock` present).
+- Frontend: React 19, TypeScript, Vite 6, Tailwind CSS 4, Three.js, Video.js, LiveKit Client
+- Backend: Express 5 (`server.ts` locally/dev, `api/index.ts` on Vercel), shared app in `server/apiApp.ts`
+- Database & Auth: Firebase Firestore + Firebase Authentication (config in `firebase-applet-config.json`, rules in `firestore.rules`)
+- Media & Voice: Cloudflare R2 (presigned uploads), Cloudflare Realtime TURN / LiveKit, Sketchfab 3D avatars, TMDB catalog
 
 ```bash
-npx expo install <package>  # ALWAYS use instead of npm/yarn/pnpm/bun add — resolves SDK-compatible versions
-npx expo start              # start the dev server
-npx expo lint               # lint
-npx tsc --noEmit            # typecheck
-npx expo-doctor             # diagnose dependency and config issues
-npx expo install --fix      # fix incompatible package versions
+npm run dev      # local dev server (tsx server.ts on port 3000)
+npm run build    # production Vite build (dist/)
+npm run lint     # TypeScript check (tsc --noEmit)
 ```
 
-Run lint and typecheck before declaring any task done.
+## Security & Conventions
 
-## Navigation & Routing
+- Never commit real API keys or secrets to `.env.example` or source files. Store secrets in server environment variables (AI Studio Secrets / Vercel Environment Variables).
+- Protect server routes with Firebase ID token verification (`verifyFirebaseIdToken` / `verifyFirebaseUser`) before minting tokens, returning TURN credentials, sending notifications, or presigning uploads.
+- Prefer `replaceChildren()` over `innerHTML = ''` for DOM resets.
+- Keep `firestore.rules` strict and redeploy rules whenever modified (`npx eslint firestore.rules`).
+- Custom domains: DNS for `popcornplay.fun` is managed by Vercel DNS (`ns1.vercel-dns.com`, `ns2.vercel-dns.com`). Keep `popcornplay.fun` and `www.popcornplay.fun` allowlisted in Firebase Auth Authorized Domains and Cloudflare R2 CORS.
 
-- Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
-- Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
-- Docs: https://docs.expo.dev/router/introduction.md
+## ECC Engineering Loop
 
-## Building with EAS
+Follow the 7-step loop on every change (see `CLAUDE.md`, `.claude/rules/workflow.md`, `.claude/rules/security.md`, and `docs/MEMORY.md`):
 
-Use EAS to build, sign, and submit the app in the cloud (`eas build`, `eas submit`) and to ship over-the-air updates (`eas update`) — no local Xcode or Android Studio required. Run EAS CLI as `bunx eas-cli <command>` in Bun projects, or `npx eas-cli@latest <command>` otherwise; substitute that for bare `eas` in docs examples.
-Docs: https://docs.expo.dev/eas/index.md
+`plan -> test -> implement -> review -> verify -> remember -> improve`
 
-## Rules
-
-- If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
-- Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
-- Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
