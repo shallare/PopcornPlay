@@ -126,6 +126,9 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
   const [reportOpen, setReportOpen] = useState(false);
   const [hostExitOpen, setHostExitOpen] = useState(false);
   const [hostClosing, setHostClosing] = useState(false);
+  const [hostExitError, setHostExitError] = useState<string | null>(null);
+  const hostExitOpenedAtRef = useRef(0);
+  const roomMenuRef = useRef<HTMLDivElement>(null);
   const [reportSent, setReportSent] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -266,9 +269,44 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 2400);
+    const timer = setTimeout(() => setToast(null), 3200);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  const openHostExit = useCallback(() => {
+    setHostExitError(null);
+    hostExitOpenedAtRef.current = Date.now();
+    setHostExitOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (!roomMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (roomMenuRef.current && !roomMenuRef.current.contains(e.target as Node)) {
+        setRoomMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRoomMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [roomMenuOpen]);
+
+  useEffect(() => {
+    if (!hostExitOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !hostClosing) {
+        setHostExitOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hostExitOpen, hostClosing]);
 
   const computeCompensatedPos = useCallback(
     (
@@ -2053,7 +2091,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
               type="button"
               onClick={() => {
                 if (isActualHost && room.status !== 'ended') {
-                  setHostExitOpen(true);
+                  openHostExit();
                 } else {
                   void leaveRoom(room.id);
                 }
@@ -2179,31 +2217,29 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             )}
 
             {/* Overflow Menu (keeps mobile & tablet headers super clean) */}
-            <button
-              type="button"
-              onClick={() => setRoomMenuOpen((v) => !v)}
-              className={`w-9 h-9 rounded-full flex items-center justify-center border cursor-pointer shrink-0 transition-colors ${
-                roomMenuOpen
-                  ? 'bg-white text-[#1C1410] border-white'
-                  : 'bg-white/[0.08] hover:bg-white/[0.16] border-white/10 text-white'
-              }`}
-              aria-label="Plus d’actions de la salle"
-              aria-expanded={roomMenuOpen}
-            >
-              <MoreHorizontal className="w-4 h-4" />
-            </button>
+            <div ref={roomMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setRoomMenuOpen((v) => !v)}
+                className={`w-9 h-9 rounded-full flex items-center justify-center border cursor-pointer shrink-0 transition-colors ${
+                  roomMenuOpen
+                    ? 'bg-white text-[#1C1410] border-white'
+                    : 'bg-white/[0.08] hover:bg-white/[0.16] border-white/10 text-white'
+                }`}
+                aria-label="Plus d’actions de la salle"
+                aria-expanded={roomMenuOpen}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
 
-            {roomMenuOpen && (
-              <>
-                <button
-                  type="button"
-                  aria-label="Fermer le menu"
-                  onClick={() => setRoomMenuOpen(false)}
-                  className="fixed inset-0 z-40 cursor-default"
-                />
-                <div className="absolute right-0 top-11 w-56 z-50 rounded-2xl bg-[#151116]/95 backdrop-blur-xl border border-white/15 shadow-[0_18px_50px_rgba(0,0,0,0.72)] p-1.5 space-y-0.5 text-xs">
+              {roomMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-11 w-56 z-50 rounded-2xl bg-[#151116]/95 backdrop-blur-xl border border-white/15 shadow-[0_18px_50px_rgba(0,0,0,0.72)] p-1.5 space-y-0.5 text-xs"
+                >
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setRoomMenuOpen(false);
                       setSocialModalTab('queue');
@@ -2217,6 +2253,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                   {isOwner && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => {
                         setRoomMenuOpen(false);
                         setCapacityOpen(true);
@@ -2231,6 +2268,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                   {actualIsHost && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => {
                         setRoomMenuOpen(false);
                         setSimulateViewer((v) => !v);
@@ -2245,6 +2283,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                   {actualIsHost && room.visibility === 'private' && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => {
                         setRoomMenuOpen(false);
                         setRequestsOpen(true);
@@ -2265,6 +2304,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
 
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setRoomMenuOpen(false);
                       setHelpOpen(true);
@@ -2278,6 +2318,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                   {!isOwner && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => {
                         setRoomMenuOpen(false);
                         setReportOpen(true);
@@ -2294,11 +2335,10 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                       <div className="my-1 border-t border-white/10" />
                       <button
                         type="button"
+                        role="menuitem"
                         onClick={() => {
                           setRoomMenuOpen(false);
-                          void endRoom(room.id).then((res) => {
-                            if (!res.ok) setToast(res.error || 'Impossible de fermer la salle.');
-                          });
+                          openHostExit();
                         }}
                         className="w-full px-3 py-2.5 rounded-xl hover:bg-rose-500/20 flex items-center gap-2.5 text-left text-rose-300 font-semibold cursor-pointer"
                       >
@@ -2308,8 +2348,8 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                     </>
                   )}
                 </div>
-              </>
-            )}
+              )}
+            </div>
           </div>
         </div>
       </header>
@@ -2625,12 +2665,6 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                       })}
                     </div>
 
-                    {/* Toast Feedback */}
-                    {toast && (
-                      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 glass rounded-full px-4 py-1.5 text-xs font-semibold bg-black/85 text-white">
-                        {toast}
-                      </div>
-                    )}
                   </div>
 
                   {/* Host-Controlled Screen Playback Bar + Live Multi-Source Switcher */}
@@ -4031,8 +4065,15 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
       )}
       {hostExitOpen && (
         <div
-          className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-sm"
-          onClick={() => !hostClosing && setHostExitOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="host-exit-title"
+          className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-sm"
+          onClick={() => {
+            if (hostClosing) return;
+            if (Date.now() - hostExitOpenedAtRef.current < 350) return;
+            setHostExitOpen(false);
+          }}
         >
           <div
             className="glass rounded-t-[26px] sm:rounded-[24px] w-full max-w-sm p-5 sm:p-6 pb-safe space-y-4 bg-[#140B0D]/95 border border-white/15"
@@ -4042,8 +4083,8 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
               <div className="w-10 h-10 rounded-xl bg-[#6C151E]/80 text-[#F5DABF] flex items-center justify-center shrink-0">
                 <Power className="w-5 h-5" />
               </div>
-              <div>
-                <h3 className="font-display font-bold text-base text-white">
+              <div className="min-w-0">
+                <h3 id="host-exit-title" className="font-display font-bold text-base text-white">
                   Fermer la salle pour quitter ?
                 </h3>
                 <p className="text-[11px] text-white/65 truncate">{room.title}</p>
@@ -4052,11 +4093,19 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
             <p className="text-xs text-white/80 leading-relaxed">
               En tant qu’hôte, vous ne pouvez pas quitter la salle sans la fermer. Si vous utilisez le retour du navigateur, vous disposerez de <span className="font-bold text-[#F5DABF]">3 minutes</span> pour revenir avant fermeture automatique.
             </p>
+            {hostExitError && (
+              <div className="rounded-xl bg-[#E0745E]/20 border border-[#E0745E]/45 px-3 py-2 text-xs text-[#FCD5CE]">
+                {hostExitError}
+              </div>
+            )}
             <div className="flex flex-col sm:flex-row gap-2 pt-1">
               <button
                 type="button"
                 disabled={hostClosing}
-                onClick={() => setHostExitOpen(false)}
+                onClick={() => {
+                  setHostExitError(null);
+                  setHostExitOpen(false);
+                }}
                 className="flex-1 py-3 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
               >
                 Rester dans la salle
@@ -4065,11 +4114,14 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                 type="button"
                 disabled={hostClosing}
                 onClick={async () => {
+                  setHostExitError(null);
                   setHostClosing(true);
                   try {
                     const res = await endRoom(room.id);
                     if (!res.ok) {
-                      setToast(res.error || 'Impossible de fermer la salle.');
+                      const msg = res.error || 'Impossible de fermer la salle.';
+                      setHostExitError(msg);
+                      setToast(msg);
                     } else {
                       setHostExitOpen(false);
                     }
@@ -4084,10 +4136,15 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                 ) : (
                   <Power className="w-3.5 h-3.5" />
                 )}
-                <span>Fermer et quitter</span>
+                <span>Terminer la séance</span>
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[120] pointer-events-none max-w-[92vw] glass rounded-full px-4 py-2 text-xs font-semibold bg-black/90 text-white border border-white/20 shadow-2xl text-center">
+          {toast}
         </div>
       )}
     </div>

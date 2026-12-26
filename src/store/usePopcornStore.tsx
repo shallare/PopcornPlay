@@ -1302,6 +1302,15 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         const d = snap.data();
+        if (d.status === 'ended') {
+          removeSavedCodeRoom(activeRoomId);
+          setPublicRoomsMap((prev) => {
+            if (!prev[activeRoomId]) return prev;
+            const copy = { ...prev };
+            delete copy[activeRoomId];
+            return copy;
+          });
+        }
         if (d.hostId !== uid) {
           setAdmittedRoomsMap((prev) => ({ ...prev, [activeRoomId]: d }));
         } else {
@@ -3304,19 +3313,41 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     }
     const localRoom = roomsRef.current.find((r) => r.id === roomId);
     let roomHostId = localRoom?.host_id ?? '';
-    let roomCode = localRoom?.code ?? '';
+    let roomCode = (localRoom?.code ?? '').trim().toUpperCase();
     let roomStatus = localRoom?.status ?? '';
 
     if (!localRoom) {
       try {
         const snap = await getDoc(doc(db, 'rooms', roomId));
         if (!snap.exists()) {
+          removeSavedCodeRoom(roomId);
+          setPublicRoomsMap((prev) => {
+            if (!prev[roomId]) return prev;
+            const copy = { ...prev };
+            delete copy[roomId];
+            return copy;
+          });
+          setHostedRoomsMap((prev) => {
+            if (!prev[roomId]) return prev;
+            const copy = { ...prev };
+            delete copy[roomId];
+            return copy;
+          });
+          setAdmittedRoomsMap((prev) => {
+            if (!prev[roomId]) return prev;
+            const copy = { ...prev };
+            delete copy[roomId];
+            return copy;
+          });
+          if (hostGraceRef.current?.roomId === roomId) {
+            clearHostGrace();
+          }
           exitRoom();
           return { ok: true };
         }
         const d = snap.data();
         roomHostId = String(d.hostId ?? '');
-        roomCode = String(d.code ?? '');
+        roomCode = String(d.code ?? '').trim().toUpperCase();
         roomStatus = String(d.status ?? '');
       } catch (error) {
         if (isAbortError(error)) return { ok: false, error: 'Opération annulée.' };
@@ -3338,27 +3369,33 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         });
       } catch (error) {
         if (isAbortError(error)) return { ok: false, error: 'Opération annulée.' };
-        console.error('[endRoom updateDoc]', roomId, error);
-        const msg =
-          error instanceof Error && /permission/i.test(error.message)
-            ? 'Autorisation refusée par la base de données. Reconnectez-vous et réessayez.'
-            : 'Impossible de fermer la salle pour le moment. Vérifiez votre connexion.';
-        return { ok: false, error: msg };
+        const errCode = String((error as { code?: string })?.code ?? '');
+        if (errCode !== 'not-found') {
+          console.error('[endRoom updateDoc]', roomId, error);
+          const msg =
+            errCode === 'permission-denied' || (error instanceof Error && /permission/i.test(error.message))
+              ? 'Autorisation refusée par la base de données. Reconnectez-vous et réessayez.'
+              : 'Impossible de fermer la salle pour le moment. Vérifiez votre connexion.';
+          return { ok: false, error: msg };
+        }
       }
     }
 
-    if (roomCode) {
+    if (roomCode && /^[A-Z0-9]{4,16}$/.test(roomCode)) {
       try {
         await updateDoc(doc(db, 'roomCodes', roomCode), {
           status: 'ended',
           updatedAt: serverTimestamp(),
         });
-      } catch {
-        // Non-fatal: roomCodes doc may already be removed or stale
+      } catch (codeErr) {
+        if (!isAbortError(codeErr)) {
+          console.warn('[endRoom roomCodes updateDoc]', roomCode, codeErr);
+        }
       }
     }
 
-    // Mark ended across all local maps so the UI updates immediately without waiting for snapshot
+    // Mark ended across all local maps & remove from savedCodeRooms so it cannot reappear as live
+    removeSavedCodeRoom(roomId);
     setHostedRoomsMap((prev) =>
       prev[roomId] ? { ...prev, [roomId]: { ...prev[roomId], status: 'ended' } } : prev
     );
@@ -3375,7 +3412,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     if (hostGraceRef.current?.roomId === roomId) {
       clearHostGrace();
     }
-    if (roomCode && activeRoomCode?.toUpperCase() === roomCode.toUpperCase()) {
+    if (roomCode && activeRoomCode?.toUpperCase() === roomCode) {
       exitRoom();
     }
     return { ok: true };
@@ -3428,6 +3465,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         batch.delete(doc(db, 'roomCodes', room.code));
       }
       await batch.commit();
+      removeSavedCodeRoom(roomId);
       setHostedRoomsMap((prev) => {
         if (!prev[roomId]) return prev;
         const copy = { ...prev };
@@ -3446,6 +3484,9 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         delete copy[roomId];
         return copy;
       });
+      if (hostGraceRef.current?.roomId === roomId) {
+        clearHostGrace();
+      }
       if (room.code && activeRoomCode?.toUpperCase() === room.code.toUpperCase()) {
         exitRoom();
       }
@@ -3477,6 +3518,7 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
         });
         return changed ? copy : prev;
       };
+      ids.forEach((rid) => removeSavedCodeRoom(rid));
       setHostedRoomsMap(prune);
       setPublicRoomsMap(prune);
       setAdmittedRoomsMap(prune);
