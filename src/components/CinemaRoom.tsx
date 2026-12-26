@@ -2336,13 +2336,26 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                       <button
                         type="button"
                         role="menuitem"
-                        onClick={() => {
+                        disabled={hostClosing}
+                        onClick={async () => {
                           setRoomMenuOpen(false);
-                          openHostExit();
+                          setHostClosing(true);
+                          try {
+                            const res = await endRoom(room.id);
+                            if (!res.ok) {
+                              setToast(res.error || 'Impossible de fermer la salle.');
+                            }
+                          } finally {
+                            setHostClosing(false);
+                          }
                         }}
-                        className="w-full px-3 py-2.5 rounded-xl hover:bg-rose-500/20 flex items-center gap-2.5 text-left text-rose-300 font-semibold cursor-pointer"
+                        className="w-full px-3 py-2.5 rounded-xl hover:bg-rose-500/20 flex items-center gap-2.5 text-left text-rose-300 font-semibold cursor-pointer disabled:opacity-60"
                       >
-                        <Power className="w-4 h-4" />
+                        {hostClosing ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Power className="w-4 h-4" />
+                        )}
                         <span>Terminer la séance</span>
                       </button>
                     </>
@@ -2457,7 +2470,7 @@ export function CinemaRoom({ roomCode }: { roomCode: string }) {
                   >
                     {needsAutoFlixResolve ? (
                       <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-[#090507] px-4 text-center">
-                        {popcornMp4Error && !resolvingPopcornMp4 ? (
+                        {popcornMp4Error && !resolvingPopcornMp4 && !resolvingPopcornPremium ? (
                           <>
                             <p className="text-xs sm:text-sm font-medium text-white/80 max-w-sm">
                               {popcornMp4Error}

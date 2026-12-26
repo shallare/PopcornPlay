@@ -501,6 +501,28 @@ async function fetchTmdbImdbId(mediaType: 'movie' | 'tv', id: number): Promise<s
   }
 }
 
+async function findTmdbIdByTitle(mediaType: 'movie' | 'tv', title: string): Promise<number | undefined> {
+  const clean = title.trim();
+  if (!clean || !getTmdbToken()) return undefined;
+  const cacheKey = `tmdb_id:${mediaType}:${clean.toLowerCase()}`;
+  const hit = cache.get(cacheKey);
+  if (hit && hit.expiresAt > Date.now()) {
+    return typeof hit.data === 'number' && hit.data > 0 ? hit.data : undefined;
+  }
+  try {
+    const data = await tmdbFetch<{ results?: Array<{ id?: number }> }>(
+      `/search/${mediaType}?query=${encodeURIComponent(clean)}&language=fr-FR&include_adult=false&page=1`
+    );
+    const firstId = data.results?.[0]?.id;
+    const resolved = typeof firstId === 'number' && Number.isFinite(firstId) && firstId > 0 ? Math.round(firstId) : 0;
+    pruneCache(cache, MAX_CACHE_ENTRIES);
+    cache.set(cacheKey, { data: resolved, expiresAt: Date.now() + 60 * 60 * 1000 });
+    return resolved > 0 ? resolved : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const POPCORN_AD_HOSTS = [
   'googletagmanager.com',
   'google-analytics.com',
@@ -2882,8 +2904,9 @@ export function createApiApp() {
       return;
     }
     try {
+      const resolvedTmdbId = tmdbId ?? (title ? await findTmdbIdByTitle(type, title) : undefined);
       const data = await resolveAutoFlixStream({
-        tmdbId,
+        tmdbId: resolvedTmdbId,
         title,
         type,
         season: Number.isFinite(seasonRaw) ? seasonRaw : 1,
@@ -2912,9 +2935,10 @@ export function createApiApp() {
       return;
     }
     try {
-      const imdbId = tmdbId ? await fetchTmdbImdbId(type, tmdbId).catch(() => null) : null;
+      const resolvedTmdbId = tmdbId ?? (title ? await findTmdbIdByTitle(type, title) : undefined);
+      const imdbId = resolvedTmdbId ? await fetchTmdbImdbId(type, resolvedTmdbId).catch(() => null) : null;
       const data = await resolveFreeFlixStream({
-        tmdbId,
+        tmdbId: resolvedTmdbId,
         imdbId,
         title,
         type,
@@ -2991,10 +3015,25 @@ export function createApiApp() {
     }
 
     try {
-      const { response, finalUrl } = await fetchWithSafeRedirects(validated.toString(), {
-        headers: upstreamHeaders,
-        timeoutMs: 15000,
-      });
+      const fetchUpstream = () =>
+        fetchWithSafeRedirects(validated.toString(), {
+          headers: upstreamHeaders,
+          timeoutMs: 15000,
+        });
+
+      let upstream: { response: Response; finalUrl: string };
+      try {
+        upstream = await fetchUpstream();
+        if ([429, 502, 503, 504].includes(upstream.response.status)) {
+          void upstream.response.body?.cancel().catch(() => {});
+          await new Promise((r) => setTimeout(r, 250));
+          upstream = await fetchUpstream();
+        }
+      } catch {
+        await new Promise((r) => setTimeout(r, 250));
+        upstream = await fetchUpstream();
+      }
+      const { response, finalUrl } = upstream;
 
       const contentType = (response.headers.get('content-type') || '').toLowerCase();
       const looksLikePlaylist =
@@ -3009,6 +3048,7 @@ export function createApiApp() {
       res.setHeader('X-Content-Type-Options', 'nosniff');
 
       if (!response.ok) {
+        void response.body?.cancel().catch(() => {});
         res.status(response.status === 404 || response.status === 410 ? response.status : 502).end();
         return;
       }
@@ -3064,8 +3104,15 @@ export function createApiApp() {
         return;
       }
 
-      // Check for PNG-wrapped MPEG-TS segment (common on minochinos/callistanise CDNs)
-      if (isSeg && (contentType.includes('image/png') || contentType.includes('octet-stream') || contentType.includes('text/html'))) {
+      // Check for PNG-wrapped MPEG-TS segment (common on minochinos/callistanise CDNs).
+      // Skip full buffering for standard fMP4/MP4/key segments so multi-MB chunks stream immediately.
+      const isDirectBinaryContainer = /\.(m4s|mp4|key|webm|mov)(\?|$)/i.test(finalUrl);
+      if (
+        isSeg &&
+        (contentType.includes('image/png') ||
+          contentType.includes('text/html') ||
+          (contentType.includes('octet-stream') && !isDirectBinaryContainer))
+      ) {
         const buf = Buffer.from(await response.arrayBuffer());
         const cleaned = stripTinyPngPrefix(buf);
         const segType =
@@ -3082,7 +3129,7 @@ export function createApiApp() {
         return;
       }
 
-      // Stream MP4 / WebM / TS segments directly with Range support
+      // Stream MP4 / WebM / fMP4 / TS segments directly with Range support
       const passContentType = contentType.includes('text/html')
         ? 'video/mp2t'
         : contentType || (isSeg ? 'video/mp2t' : 'video/mp4');
@@ -3090,12 +3137,19 @@ export function createApiApp() {
       const acceptRanges = response.headers.get('accept-ranges');
       const contentLength = response.headers.get('content-length');
       const contentRange = response.headers.get('content-range');
+      const upstreamCacheControl = response.headers.get('cache-control');
       if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
       if (contentLength) res.setHeader('Content-Length', contentLength);
       if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (upstreamCacheControl) {
+        res.setHeader('Cache-Control', upstreamCacheControl);
+      } else if (isSeg) {
+        res.setHeader('Cache-Control', 'public, max-age=120');
+      }
       res.status(response.status);
 
-      if (!response.body) {
+      if (req.method === 'HEAD' || !response.body) {
+        void response.body?.cancel().catch(() => {});
         res.end();
         return;
       }
@@ -3104,8 +3158,10 @@ export function createApiApp() {
         if (!res.headersSent) res.status(502).end();
         else res.end();
       });
-      req.on('close', () => {
-        nodeStream.destroy();
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          nodeStream.destroy();
+        }
       });
       nodeStream.pipe(res);
     } catch {

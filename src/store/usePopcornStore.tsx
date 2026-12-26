@@ -1208,6 +1208,8 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
     });
   }, [rawRoomDocs, membersByRoom]);
 
+  const rawRoomDocsRef = useRef(rawRoomDocs);
+  rawRoomDocsRef.current = rawRoomDocs;
   const roomsRef = useRef(rooms);
   roomsRef.current = rooms;
 
@@ -3394,10 +3396,18 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    // Mark ended across all local maps & remove from savedCodeRooms so it cannot reappear as live
+    // Mark ended across all local maps & remove from savedCodeRooms so it cannot reappear as live.
+    // Keep the ended room in local state if the user is currently viewing it so the Ended/Sequel screen stays visible.
+    const isViewingThisRoom = Boolean(roomCode && activeRoomCode?.toUpperCase() === roomCode);
+    const existingRawDoc = rawRoomDocsRef.current.find((d) => String(d.id ?? '') === roomId);
+    const endedSnapshot: DocumentData | null = existingRawDoc ? { ...existingRawDoc, status: 'ended' } : null;
     removeSavedCodeRoom(roomId);
     setHostedRoomsMap((prev) =>
-      prev[roomId] ? { ...prev, [roomId]: { ...prev[roomId], status: 'ended' } } : prev
+      prev[roomId]
+        ? { ...prev, [roomId]: { ...prev[roomId], status: 'ended' } }
+        : isViewingThisRoom && endedSnapshot && String(endedSnapshot.hostId ?? '') === uid
+          ? { ...prev, [roomId]: endedSnapshot }
+          : prev
     );
     setPublicRoomsMap((prev) => {
       if (!prev[roomId]) return prev;
@@ -3405,15 +3415,18 @@ export function PopcornProvider({ children }: { children: React.ReactNode }) {
       delete copy[roomId];
       return copy;
     });
-    setAdmittedRoomsMap((prev) =>
-      prev[roomId] ? { ...prev, [roomId]: { ...prev[roomId], status: 'ended' } } : prev
-    );
+    setAdmittedRoomsMap((prev) => {
+      if (prev[roomId]) {
+        return { ...prev, [roomId]: { ...prev[roomId], status: 'ended' } };
+      }
+      if (isViewingThisRoom && endedSnapshot && String(endedSnapshot.hostId ?? '') !== uid) {
+        return { ...prev, [roomId]: endedSnapshot };
+      }
+      return prev;
+    });
 
     if (hostGraceRef.current?.roomId === roomId) {
       clearHostGrace();
-    }
-    if (roomCode && activeRoomCode?.toUpperCase() === roomCode) {
-      exitRoom();
     }
     return { ok: true };
   };

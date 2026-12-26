@@ -426,7 +426,18 @@ export function useRoomVoice({
           setMicPermissionDenied(false);
         } catch (micErr) {
           console.warn('[LiveKit] Microphone toggle failed:', micErr);
-          if (shouldPublish) setMicPermissionDenied(true);
+          if (shouldPublish) {
+            const errName = String((micErr as { name?: string })?.name ?? '');
+            const denied = errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
+            setMicPermissionDenied(denied);
+            setVoiceError(
+              denied
+                ? 'Accès au micro refusé dans le navigateur.'
+                : errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
+                  ? 'Aucun microphone détecté sur cet appareil.'
+                  : 'Micro indisponible ou utilisé par une autre application.'
+            );
+          }
         }
       } catch (err) {
         if (cancelled) return;
@@ -469,7 +480,18 @@ export function useRoomVoice({
       })
       .catch((err) => {
         console.warn('[LiveKit] setMicrophoneEnabled failed:', err);
-        if (shouldPublish) setMicPermissionDenied(true);
+        if (shouldPublish) {
+          const errName = String((err as { name?: string })?.name ?? '');
+          const denied = errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
+          setMicPermissionDenied(denied);
+          setVoiceError(
+            denied
+              ? 'Accès au micro refusé dans le navigateur.'
+              : errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
+                ? 'Aucun microphone détecté sur cet appareil.'
+                : 'Micro indisponible ou utilisé par une autre application.'
+          );
+        }
       });
     broadcastLiveKitTargets();
   }, [voiceMode, myMicEnabled, audioMode, audioTargets, broadcastLiveKitTargets]);
@@ -1048,14 +1070,29 @@ export function useRoomVoice({
     }
 
     let cancelled = false;
-    navigator.mediaDevices
-      ?.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      })
+    const acquireMic = async (): Promise<MediaStream> => {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        throw Object.assign(new Error('getUserMedia indisponible'), { name: 'NotSupportedError' });
+      }
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch (primaryErr) {
+        const name = String((primaryErr as { name?: string })?.name ?? '');
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'NotFoundError') {
+          throw primaryErr;
+        }
+        // Retry with minimal constraints when a headset/OS rejects DSP flags ("Could not start audio source")
+        return await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+    };
+
+    acquireMic()
       .then((stream) => {
         if (cancelled) {
           stream.getTracks().forEach((tr) => tr.stop());
@@ -1085,7 +1122,16 @@ export function useRoomVoice({
       .catch((err) => {
         if (!cancelled) {
           console.warn('[Voice] getUserMedia failed:', err);
-          setMicPermissionDenied(true);
+          const errName = String((err as { name?: string })?.name ?? '');
+          const denied = errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
+          setMicPermissionDenied(denied);
+          setVoiceError(
+            denied
+              ? 'Accès au micro refusé dans le navigateur.'
+              : errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
+                ? 'Aucun microphone détecté sur cet appareil.'
+                : 'Micro indisponible ou utilisé par une autre application.'
+          );
         }
       });
 

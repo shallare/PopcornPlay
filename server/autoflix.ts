@@ -188,6 +188,10 @@ function isPrivateIp(ip: string): boolean {
   return true;
 }
 
+const DNS_SAFETY_CACHE_TTL_MS = 60_000;
+const DNS_SAFETY_CACHE_MAX = 500;
+const dnsSafetyCache = new Map<string, number>();
+
 export async function validateAutoFlixUrl(rawUrl: string): Promise<URL | null> {
   try {
     const parsed = new URL(rawUrl.trim());
@@ -205,9 +209,28 @@ export async function validateAutoFlixUrl(rawUrl: string): Promise<URL | null> {
     if (net.isIP(host)) {
       return isPrivateIp(host) ? null : parsed;
     }
+    const now = Date.now();
+    const cachedUntil = dnsSafetyCache.get(host);
+    if (cachedUntil && cachedUntil > now) {
+      return parsed;
+    }
     const records = await dns.lookup(host, { all: true }).catch(() => []);
     if (records.length === 0) return null;
-    if (records.some((r) => isPrivateIp(r.address))) return null;
+    if (records.some((r) => isPrivateIp(r.address))) {
+      dnsSafetyCache.delete(host);
+      return null;
+    }
+    if (dnsSafetyCache.size >= DNS_SAFETY_CACHE_MAX) {
+      for (const [k, exp] of dnsSafetyCache) {
+        if (exp <= now) dnsSafetyCache.delete(k);
+      }
+      while (dnsSafetyCache.size >= DNS_SAFETY_CACHE_MAX) {
+        const oldest = dnsSafetyCache.keys().next().value;
+        if (oldest === undefined) break;
+        dnsSafetyCache.delete(oldest);
+      }
+    }
+    dnsSafetyCache.set(host, now + DNS_SAFETY_CACHE_TTL_MS);
     return parsed;
   } catch {
     return null;
@@ -1249,8 +1272,8 @@ export function rewriteHlsPlaylist(
         return line.replace(/URI="([^"]+)"/g, (_match, rawUri: string) => {
           try {
             const abs = appendInheritedQuery(new URL(rawUri, baseUrl).toString(), baseUrl);
-            const isKey = /\.key(\?|$)/i.test(abs);
-            return `URI="${buildAutoFlixProxyUrl(abs, referer, origin, isKey)}"`;
+            const isSegUri = /\.(key|mp4|m4s|ts|aac|cmf[av])(\?|$)/i.test(abs);
+            return `URI="${buildAutoFlixProxyUrl(abs, referer, origin, isSegUri)}"`;
           } catch {
             return `URI="${rawUri}"`;
           }

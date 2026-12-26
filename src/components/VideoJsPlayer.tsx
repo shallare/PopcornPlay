@@ -148,6 +148,8 @@ export const VideoJsPlayer: React.FC<VideoJsPlayerProps> = ({
           enableLowInitialPlaylist: false,
           fastQualityChange: true,
           smoothQualityChange: true,
+          bufferBasedABR: true,
+          maxPlaylistRetries: 5,
         },
         nativeAudioTracks: false,
         nativeVideoTracks: false,
